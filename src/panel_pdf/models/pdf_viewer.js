@@ -6,6 +6,7 @@ const assets = new URL(`../../_resources/pdfjs/dist/${version}/`, import.meta.ur
 
 async function readPDF(source, signal) {
   // PDF.js transfers the buffer to its worker. Keep the model's copy intact.
+  if (source instanceof Uint8Array) return source.slice()
   if (typeof source !== 'string') return new Uint8Array(source.slice(0))
   const url = new URL(source, location.href)
   if (!['http:', 'https:'].includes(url.protocol) || url.origin !== location.origin) {
@@ -59,7 +60,8 @@ export function render({ model, el }) {
     const doc = current
     if (!doc?.pdf) return
     const count = doc.pdf.numPages
-    const number = Math.min(model.page, count)
+    if (count < 1) return fail(doc)
+    const number = Math.max(1, Math.min(model.page, count))
     if (number !== model.page) {
       model.page = number
       return
@@ -147,8 +149,12 @@ export function render({ model, el }) {
     draw()
   })
   observer.observe(pages)
-  previous.onclick = () => model.page--
-  next.onclick = () => model.page++
+  previous.onclick = () => {
+    if (current?.pdf && model.page > 1) model.page--
+  }
+  next.onclick = () => {
+    if (current?.pdf && model.page < current.pdf.numPages) model.page++
+  }
   model.on('object', open)
   model.on('page', draw)
   model.on('remove', () => {

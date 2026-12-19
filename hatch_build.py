@@ -7,10 +7,6 @@ from pathlib import Path
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-PACKAGE = Path("src/panel_pdf")
-DIST = PACKAGE / "dist"
-PDFJS = Path("node_modules/pdfjs-dist")
-ARIMO = Path("node_modules/@expo-google-fonts/arimo")
 FONTS = {
     "Regular": "400Regular",
     "Italic": "400Regular_Italic",
@@ -19,44 +15,47 @@ FONTS = {
 }
 
 
-def bundle():
-    core = (PDFJS / "build/pdf.mjs").read_text("utf-8")
+def bundle(root, pdfjs, dist):
+    models = dist.parent / "models"
+    core = (pdfjs / "build/pdf.mjs").read_text("utf-8")
     notice = core[: core.index(";//")]
     subprocess.run(
         [
-            "esbuild",
-            PACKAGE / "models/pdf_viewer.js",
+            shutil.which("esbuild") or "esbuild",
+            models / "pdf_viewer.js",
             "--bundle",
             "--format=esm",
             "--minify",
             "--target=esnext",
             "--platform=browser",
             f"--banner:js={notice}// Bundled for panel-pdf",
-            f"--outfile={DIST}/viewer.js",
+            f"--outfile={dist}/viewer.js",
         ],
+        cwd=root,
         check=True,
     )
     # Only the native text layer is mounted. Other layers reference unshipped icons.
-    css = (PDFJS / "web/pdf_viewer.css").read_text("utf-8")
+    css = (pdfjs / "web/pdf_viewer.css").read_text("utf-8")
     text_layer = css[css.index(".textLayer {") : css.index(".textLayerImages {")]
     rotation = css[css.index('\n[data-main-rotation="90"] {') : css.index("\n.pdfViewer {")]
-    (DIST / "viewer.css").write_text(
+    (dist / "viewer.css").write_text(
         css[: css.index(":root")]
         + "/* Text layer excerpt for panel-pdf */\n"
         + text_layer
         + rotation
-        + (PACKAGE / "models/pdf_viewer.css").read_text("utf-8"),
+        + (models / "pdf_viewer.css").read_text("utf-8"),
         "utf-8",
     )
 
 
-def copy_assets():
-    version = json.loads((PDFJS / "package.json").read_text("utf-8"))["version"]
+def copy_assets(root, pdfjs, dist):
+    arimo = root / "node_modules/@expo-google-fonts/arimo"
+    version = json.loads((pdfjs / "package.json").read_text("utf-8"))["version"]
     if version != "6.5.438":
         raise ValueError("Review the PDF.js assets and licenses before updating the approved version.")
-    assets = DIST / version
+    assets = dist / version
     assets.mkdir()
-    shutil.copy(PDFJS / "LICENSE", assets / "LICENSE_PDFJS")
+    shutil.copy(pdfjs / "LICENSE", assets / "LICENSE_PDFJS")
     for folder, patterns in {
         "cmaps": ["*.bcmap", "LICENSE"],
         "iccs": ["CGATS001Compat-v2-micro.icc", "LICENSE"],
@@ -78,18 +77,18 @@ def copy_assets():
         target = assets / folder
         target.mkdir()
         for pattern in patterns:
-            files = list((PDFJS / folder).glob(pattern))
+            files = list((pdfjs / folder).glob(pattern))
             if not files:
                 raise FileNotFoundError(f"Missing PDF.js asset: {folder}/{pattern}")
             for file in files:
                 shutil.copy(file, target)
 
-    worker = (PDFJS / "build/pdf.worker.mjs").read_text("utf-8")
+    worker = (pdfjs / "build/pdf.worker.mjs").read_text("utf-8")
     fonts = assets / "standard_fonts"
-    shutil.copy(ARIMO / "LICENSE_FONT", fonts / "LICENSE_ARIMO")
+    shutil.copy(arimo / "LICENSE_FONT", fonts / "LICENSE_ARIMO")
     for style, name in FONTS.items():
         filename = f"Arimo-{style}.ttf"
-        shutil.copy(ARIMO / name / f"Arimo_{name}.ttf", fonts / filename)
+        shutil.copy(arimo / name / f"Arimo_{name}.ttf", fonts / filename)
         worker = worker.replace(f"LiberationSans-{style}.ttf", filename)
     (assets / "pdf.worker.js").write_text(
         "// Modified by panel-pdf to use Arimo for sans-serif fallback.\n" + worker, "utf-8"
@@ -98,12 +97,16 @@ def copy_assets():
 
 class CustomBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
+        root = Path(self.root)
         subprocess.run(
             [shutil.which("npm") or "npm", "ci", "--ignore-scripts", "--omit=optional", "--no-audit"],
+            cwd=root,
             check=True,
         )
-        if DIST.exists():
-            shutil.rmtree(DIST)
-        DIST.mkdir()
-        copy_assets()
-        bundle()
+        pdfjs = root / "node_modules/pdfjs-dist"
+        dist = root / "src/panel_pdf/dist"
+        if dist.exists():
+            shutil.rmtree(dist)
+        dist.mkdir()
+        copy_assets(root, pdfjs, dist)
+        bundle(root, pdfjs, dist)

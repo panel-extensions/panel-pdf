@@ -22,7 +22,7 @@ twine = "*"
 check-wheel = "twine check --strict dist/*"
 
 [feature.test.dependencies]
-panel = ">=1.9"
+panel = ">=1.10"
 pytest = ">=8"
 pytest-timeout = "*"
 fonttools = "*"

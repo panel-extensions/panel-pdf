@@ -64,14 +64,13 @@ def test_two_viewers_offline(page, report, tmp_path, output_path):
     (tmp_path / "report.pdf").write_bytes(report)
     left = PDFViewer(object=report, width=480)
     right = PDFViewer(object="/docs/report.pdf", page=2, width=480)
-    msgs, _ = serve_component(page, pn.Row(left, right), static_dirs={"docs": str(tmp_path)})
+    msgs, _ = serve_component(page, pn.ui.Row(left, right), static_dirs={"docs": str(tmp_path)})
     viewers = page.locator(".pdf-reader")
     first, second = viewers.first, viewers.last
     expect(first.locator(".textLayer")).to_contain_text("Spring counts")
     expect(second.locator(".textLayer")).to_contain_text("Autumn counts")
     assert len(page.workers) == 2
     assert all(w.url.endswith("/pdf.worker.js") for w in page.workers)
-    assert not [m.text for m in msgs if m.type == "error"]
     wait_until(lambda: any("document idle" in m.text.lower() for m in msgs), page)
     expect(page.locator(".pdf-reader a")).to_have_count(0)
     title = first.get_by_text("Spring counts")
@@ -88,14 +87,73 @@ def test_two_viewers_offline(page, report, tmp_path, output_path):
     wait_until(lambda: right.page == 1, page)
     assert left.page == 2
     expect(first.get_by_role("button", name="Next page")).to_be_disabled()
+    expect(second.locator(".textLayer")).to_contain_text("Spring counts")
+    expect(second.get_by_role("button", name="Previous page")).to_be_disabled()
+    assert not [m.text for m in msgs if m.type == "error"]
+
+
+def test_empty_document(page):
+    pdf = BytesIO()
+    Canvas(pdf).save()
+    viewer = PDFViewer(object=pdf.getvalue())
+    msgs, _ = serve_component(page, viewer)
+    expect(page.get_by_text("Could not open PDF")).to_be_visible()
+    wait_until(lambda: not page.workers, page)
+    assert viewer.page == 1
+    assert not [m.text for m in msgs if m.type == "error"]
+
+
+def test_rotated_page(page):
+    pdf = BytesIO()
+    canvas = Canvas(pdf, pagesize=(400, 440))
+    canvas.setPageRotation(90)
+    canvas.setFont("Helvetica", 28)
+    canvas.drawString(32, 338, "Rotated title")
+    canvas.save()
+    serve_component(page, PDFViewer(object=pdf.getvalue(), width=480))
+    title = page.get_by_text("Rotated title")
+    box = title.bounding_box(timeout=5000)
+    assert box["height"] > box["width"]
+    title.dblclick(position={"x": 12, "y": 12})
+    assert page.evaluate("document.getSelection().toString().trim()") == "Rotated"
+
+
+def test_reject_redirect(page, report, tmp_path):
+    (tmp_path / "report.pdf").write_bytes(report)
+    page.route(
+        "**/redirect.pdf", lambda route: route.fulfill(status=302, headers={"Location": "/docs/report.pdf"})
+    )
+    with page.expect_request("**/redirect.pdf"):
+        serve_component(page, PDFViewer(object="/redirect.pdf"), static_dirs={"docs": str(tmp_path)})
+    expect(page.get_by_text("Could not open PDF")).to_be_visible()
+    assert not page.workers
+
+
+def test_browser_validation(page, report):
+    """Exercise the browser guards independently of Python parameter validation."""
+    serve_component(page, PDFViewer(object=report, page=2))
+    layer = page.locator(".textLayer")
+    expect(layer).to_contain_text("Autumn counts")
+    page.evaluate("""() => {
+        const data = Bokeh.documents[0].roots()[0].data
+        data.syncable = false
+        data.page = 0
+    }""")
+    expect(layer).to_contain_text("Spring counts")
+    page.evaluate("""() => {
+        const data = Bokeh.documents[0].roots()[0].data
+        data.object = URL.createObjectURL(new Blob([data.object], {type: 'application/pdf'}))
+    }""")
+    expect(page.get_by_text("Could not open PDF")).to_be_visible()
+    page.evaluate("URL.revokeObjectURL(Bokeh.documents[0].roots()[0].data.object)")
 
 
 def test_replace_and_remove(page, report):
     viewer = PDFViewer(object=report)
-    replace = pn.widgets.Button(label="Replace")
-    remove = pn.widgets.Button(label="Remove")
-    go = pn.widgets.Button(label="Go to last")
-    app = pn.Column(pn.Row(replace, remove, go), viewer, width=500)
+    replace = pn.ui.Button(label="Replace")
+    remove = pn.ui.Button(label="Remove")
+    go = pn.ui.Button(label="Go to last")
+    app = pn.ui.Column(pn.ui.Row(replace, remove, go), viewer, width=500)
     sources = iter([b"bad PDF", report, "https://example.invalid/file.pdf", report, None, report])
     replace.on_click(lambda _: setattr(viewer, "object", next(sources)))
     remove.on_click(lambda _: app.pop(1))
@@ -118,11 +176,11 @@ def test_replace_and_remove(page, report):
 
 def test_replace_during_fetch(page, report):
     viewer = PDFViewer(object="/pending.pdf", width=450)
-    change = pn.widgets.Button(label="Load report")
+    change = pn.ui.Button(label="Load report")
     change.on_click(lambda _: setattr(viewer, "object", report))
     pending = []
     page.route("**/pending.pdf", pending.append)
-    serve_component(page, pn.Column(change, viewer))
+    serve_component(page, pn.ui.Column(change, viewer))
     wait_until(lambda: bool(pending), page)
     with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith("pending.pdf")):
         page.get_by_text("Load report").click()

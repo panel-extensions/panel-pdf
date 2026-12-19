@@ -1,5 +1,6 @@
 # pyright: reportAssignmentType=false
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import param
 from panel.custom import JSComponent
@@ -13,8 +14,14 @@ class _PDFSource(param.Parameter):
         if isinstance(value, bytes):
             if len(value) > 8 * 1024**2:
                 raise ValueError("PDF bytes exceed 8 MiB. Serve the document at a same-origin URL instead.")
-        elif value is not None and (not isinstance(value, str) or not value.strip()):
-            raise ValueError("Expected a same-origin URL or PDF bytes.")
+            return
+        if value is None:
+            return
+        if isinstance(value, str):
+            url = value.strip()
+            if url and urlsplit(url).scheme in ("", "http", "https"):
+                return
+        raise ValueError("Expected a same-origin HTTP(S) URL or PDF bytes.")
 
 
 class PDFViewer(JSComponent):
@@ -37,7 +44,8 @@ class PDFViewer(JSComponent):
     _resources = {"pdfjs": [p for p in _DIST.glob("*/**/*") if p.is_file()]}
 
     def __init__(self, **params):
-        params.setdefault("height", 600)
+        if params.get("sizing_mode") not in ("stretch_both", "stretch_height", "scale_both", "scale_height"):
+            params.setdefault("height", 600)
         if "width" not in params:
             params.setdefault("sizing_mode", "stretch_width")
         super().__init__(**params)

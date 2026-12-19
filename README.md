@@ -1,19 +1,21 @@
 # panel-pdf
 
-Display a PDF in a served [Panel](https://panel.holoviz.org/) app with selectable text and a page number you can read or set in Python. The wheel includes PDF.js and its worker, so the browser needs no CDN. Panel's built-in `pn.pane.PDF` stays unchanged.
+Display a PDF in a served [Panel](https://panel.holoviz.org/) app with selectable text and a page number you can read or set in Python. The wheel includes PDF.js and its worker, so the browser needs no CDN. Panel's built-in PDF pane stays unchanged.
+
+![Offline viewer showing the first page of a survey](docs/images/offline.png)
 
 ## Try it
 
-Install the wheel with `pip install path/to/panel_pdf-*.whl`. Save this as `app.py` and run `panel serve app.py --show`:
+With Panel 1.10 or later, install the wheel with `pip install path/to/panel_pdf-*.whl`, save this as `app.py` and run `panel serve app.py --show`:
 
 ```python
 import panel as pn
 from panel_pdf import PDFViewer
 
 pn.extension()
-upload = pn.widgets.FileInput(accept=".pdf")
+upload = pn.ui.FileInput(accept=".pdf")
 viewer = PDFViewer(object=upload.param.value, height=660)
-pn.Column(upload, viewer).servable()
+pn.ui.Column(upload, viewer).servable()
 ```
 
 Choose a PDF up to 8 MiB. For larger documents, [serve the file at a same-origin URL](docs/index.md).
