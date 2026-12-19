@@ -146,16 +146,20 @@ function addLinks(paper, annotations, viewport, doc, fail) {
   }
 }
 
-function selectionDetail(paper, viewport, number) {
+function getSelection(paper) {
   // In a Panel shadow root the document range may be retargeted to the host.
-  const root = paper.getRootNode()
-  const selection = root.getSelection?.() ?? document.getSelection()
+  return paper.getRootNode().getSelection?.() ?? document.getSelection()
+}
+
+function selectionDetail(paper, viewport, number) {
+  const selection = getSelection(paper)
   if (!selection?.rangeCount || selection.isCollapsed) return
   const range = selection.getRangeAt(0)
   if (!paper.contains(range.commonAncestorContainer)) return
   const text = selection.toString()
   if (!text.trim()) return
   const bounds = paper.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return
   const point = (x, y) => viewport.convertToPdfPoint(
     (x - bounds.left) * viewport.width / bounds.width,
     (y - bounds.top) * viewport.height / bounds.height,
@@ -174,14 +178,14 @@ function selectionDetail(paper, viewport, number) {
   if (quads.length) return { page: number, text: text.slice(0, 4096).toWellFormed(), quads }
 }
 
-function highlightLayer(model, paper, viewport, number, signal) {
+function highlightLayer(model, reader, paper, viewport, number, signal) {
   const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag)
   const layer = svg('svg')
   layer.classList.add('pdf-highlight-layer')
   layer.setAttribute('viewBox', `0 0 ${viewport.width} ${viewport.height}`)
   paper.querySelector('.textLayer').before(layer)
   const groups = new Map()
-  let hovered, start
+  let hovered, start, selectionFrame
 
   function send(name, detail) {
     model.send_event(name, new CustomEvent(name, { detail }))
@@ -191,11 +195,16 @@ function highlightLayer(model, paper, viewport, number, signal) {
     send('highlight_click', { id, page: number })
   }
 
-  function center() {
+  function markActive() {
     const active = groups.get(model.active_highlight)
     for (const group of groups.values()) {
       group.classList.toggle('active', group === active)
     }
+    return active
+  }
+
+  function center() {
+    const active = markActive()
     if (!active) return
     const scroller = paper.parentElement
     const target = active.getBoundingClientRect()
@@ -239,14 +248,16 @@ function highlightLayer(model, paper, viewport, number, signal) {
       groups.set(id, group)
       layer.append(group)
     }
-    center()
+    markActive()
   }
 
   // Keep the text layer as the pointer target. Test the actual polygons in
   // reverse paint order, so a slanted edge or a gap between lines is not a hit.
   function hit(event) {
-    if (!groups.size || event.target.closest('.pdf-link')) return
-    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(layer.getScreenCTM().inverse())
+    if (!groups.size || event.target?.closest?.('.pdf-link')) return
+    const ctm = layer.getScreenCTM()
+    if (!ctm || ctm.a * ctm.d === ctm.b * ctm.c) return
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(ctm.inverse())
     for (let group = layer.lastElementChild; group; group = group.previousElementSibling) {
       for (const polygon of group.children) {
         if (polygon.isPointInFill(point)) return group.dataset.id
@@ -262,12 +273,17 @@ function highlightLayer(model, paper, viewport, number, signal) {
   }
   paper.onpointerleave = () => { hovered = null }
   paper.onpointerdown = event => {
+    if (event.button !== 0) return
+    cancelAnimationFrame(selectionFrame)
     start = event
-    document.addEventListener('pointerup', selected, { once: true, signal })
+    document.addEventListener('pointerup', () => {
+      // A click inside selected text collapses the range on mouseup, after pointerup.
+      selectionFrame = requestAnimationFrame(() => { if (!signal.aborted) selected() })
+    }, { once: true, signal })
   }
   paper.onclick = event => {
     if (!start || Math.hypot(start.clientX - event.clientX, start.clientY - event.clientY) > 4 ||
-        !document.getSelection().isCollapsed) return
+        !(getSelection(paper)?.isCollapsed ?? true)) return
     const id = hit(event)
     if (id) activate(id)
   }
@@ -275,8 +291,11 @@ function highlightLayer(model, paper, viewport, number, signal) {
     const detail = selectionDetail(paper, viewport, number)
     if (detail) send('text_select', detail)
   }
-  paper.onkeyup = event => { if (event.shiftKey) selected() }
+  reader.addEventListener('keyup', event => {
+    if (event.shiftKey && event.key.startsWith('Arrow')) selected()
+  }, { signal })
   paint()
+  center()
   return { paint, center }
 }
 
@@ -496,7 +515,7 @@ export function render({ model, el, view }) {
       pages.scrollTo(0, 0)
       doc.bus.dispatch('updatetextlayermatches', { pageIndex: number - 1 })
       doc.bus.dispatch('textlayerrendered', { pageNumber: number, source: { textLayer: text } })
-      if (!signal.aborted) overlay = highlightLayer(model, paper, viewport, number, signal)
+      if (!signal.aborted) overlay = highlightLayer(model, reader, paper, viewport, number, signal)
     } catch (error) {
       if (!signal.aborted) {
         console.error('PDF page rendering failed', error)
@@ -620,6 +639,7 @@ export function render({ model, el, view }) {
       if (key !== 'Enter') return
       search(true, shiftKey)
     } else {
+      if (shiftKey && key.startsWith('Arrow')) return
       const button = { ArrowRight: next, PageDown: next, ArrowLeft: previous, PageUp: previous,
         '+': plus, '=': plus, '-': minus, '0': zoom, r: rotate, R: rotate }[key]
       if (!button) return
@@ -629,7 +649,11 @@ export function render({ model, el, view }) {
     event.stopPropagation()
   }
   model.on('highlights', () => overlay?.paint())
-  model.on('active_highlight', () => overlay?.center())
+  model.on('active_highlight', () => {
+    // The matching regions may arrive later in the same update.
+    const layer = overlay
+    if (layer) requestAnimationFrame(() => { if (layer === overlay) layer.center() })
+  })
   model.on('msg:custom', data => {
     if (data.scroll_to_highlight === model.active_highlight) overlay?.center()
   })

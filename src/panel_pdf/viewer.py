@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from functools import cache
 from io import BytesIO
 from math import isfinite
+from numbers import Real
 from pathlib import Path
-from sys import float_info
 from urllib.parse import urlsplit
 
 import param
@@ -35,13 +35,21 @@ def _inline_assets():
 
 
 def _coordinates(values, size):
+    error = f"Expected {size} finite PDF coordinates."
     if (
-        not isinstance(values, (tuple, list))
+        not isinstance(values, Sequence)
+        or isinstance(values, (str, bytes, bytearray))
         or len(values) != size
-        or not all(type(v) in (float, int) and abs(v) <= float_info.max for v in values)
+        or not all(isinstance(v, Real) and not isinstance(v, bool) for v in values)
     ):
-        raise ValueError(f"Expected {size} finite PDF coordinates.")
-    return tuple(map(float, values))
+        raise ValueError(error)
+    try:
+        coordinates = tuple(map(float, values))
+    except OverflowError as exc:
+        raise ValueError(error) from exc
+    if not all(map(isfinite, coordinates)):
+        raise ValueError(error)
+    return coordinates
 
 
 def _quad(values):
@@ -125,7 +133,7 @@ class Highlight:
             if box[0] >= box[2] or box[1] >= box[3]:
                 raise ValueError("Expected bbox=(left, bottom, right, top) with positive area.")
             object.__setattr__(self, "bbox", box)
-        elif isinstance(self.quads, (tuple, list)) and self.quads:
+        elif isinstance(self.quads, Sequence) and len(self.quads):
             object.__setattr__(self, "quads", tuple(_quad(q) for q in self.quads))
         else:
             raise ValueError("Expected at least one quad.")
@@ -141,7 +149,7 @@ class Highlight:
             quads=quads,
             color=self.color,
             opacity=self.opacity,
-            label=self.label or self.id,
+            label=self.label.strip() or self.id,
         )
 
 
@@ -150,13 +158,6 @@ class _Highlights(param.List):
         super()._validate(val)
         if len({h.id for h in val}) != len(val):
             raise ValueError("Highlight IDs must be unique.")
-
-
-class _HighlightID(param.String):
-    def __set__(self, obj, val):
-        if obj is not None and val is not None:
-            obj._find_highlight(val)
-        super().__set__(obj, val)
 
 
 class PDFViewer(JSComponent):
@@ -180,7 +181,7 @@ class PDFViewer(JSComponent):
     input, not verified document contents.
     """
 
-    active_highlight: str | None = _HighlightID(
+    active_highlight: str | None = param.String(
         default=None,
         allow_None=True,
         doc="""
@@ -235,33 +236,52 @@ class PDFViewer(JSComponent):
             params.setdefault("height", 600)
         if "width" not in params:
             params.setdefault("sizing_mode", "stretch_width")
-        # Validate the target against the supplied regions regardless of keyword order.
-        if "active_highlight" in params:
-            params["active_highlight"] = params.pop("active_highlight")
         super().__init__(**params)
-        self.param.watch(self._reset_highlights, ["object", "highlights", "active_highlight"])
+        self._restoring_target = False
+        self._sync_highlights()
+        # A new document can explicitly reuse the same regions or target ID.
+        self.param.watch(
+            self._sync_highlights, ["object", "highlights", "active_highlight"], onlychanged=False
+        )
 
-    def _reset_highlights(self, *events):
-        changed = {event.name for event in events}
-        if "object" in changed:
-            # Keep only regions and a target supplied with the replacement.
-            if "active_highlight" not in changed:
-                self.active_highlight = None
-            if "highlights" not in changed:
-                self.highlights = []
-        elif "highlights" in changed and all(h.id != self.active_highlight for h in self.highlights):
+    def _sync_highlights(self, *events):
+        if self._restoring_target:
+            return
+        assigned = {event.name: event for event in events}
+        replaced = "object" in assigned and assigned["object"].old != self.object
+        target = assigned.get("active_highlight")
+        regions = assigned.get("highlights")
+        active = self.active_highlight
+        if replaced and regions is None:
+            self.param.update(highlights=[], active_highlight=None)
+            if target is not None and active is not None:
+                raise ValueError(f"Unknown highlight ID: {active!r}")
+            return
+        if replaced and target is None:
             self.active_highlight = None
+            return
+        if active is None:
+            return
 
-    def _find_highlight(self, id):
-        for highlight in self.highlights:
-            if highlight.id == id:
-                return highlight
-        raise ValueError(f"Unknown highlight ID: {id!r}")
-
-    @param.depends("active_highlight", watch=True, on_init=True)
-    def _navigate_to_highlight(self):
-        if self.active_highlight is not None:
-            self.param.update(page=self._find_highlight(self.active_highlight).page, search_query="")
+        page = next((h.page for h in self.highlights if h.id == active), None)
+        if events and target is None:
+            if page is None:
+                self.active_highlight = None
+                return
+            # Editing other regions must not interrupt a search or turn the page.
+            if regions is None or any(h.id == active and h.page == page for h in regions.old):
+                return
+        if page is None:
+            if target is not None:
+                # Roll back the ID without navigating to the previous target.
+                previous = None if replaced else target.old
+                self._restoring_target = True
+                try:
+                    self.active_highlight = next((h.id for h in self.highlights if h.id == previous), None)
+                finally:
+                    self._restoring_target = False
+            raise ValueError(f"Unknown highlight ID: {active!r}")
+        self.param.update(page=page, search_query="")
 
     def scroll_to_highlight(self, id: str) -> None:
         """Clear the search and center a region, even if it is already active."""
@@ -270,7 +290,7 @@ class PDFViewer(JSComponent):
         if id != self.active_highlight:
             self.active_highlight = id
         else:
-            self._navigate_to_highlight()
+            self._sync_highlights()
             self._send_msg({"scroll_to_highlight": id})
 
     def _process_param_change(self, params):

@@ -12,6 +12,7 @@ from panel_pdf import Highlight, PDFViewer
 
 CELL = Highlight("south", 8, bbox=(298, 336, 339, 355), label="South basin temperature")
 SKEW = (105, 242, 285, 250, 289, 272, 109, 264)
+LINES = [(88, 256, 358, 256, 358, 275, 88, 275), (88, 232, 300, 232, 300, 251, 88, 251)]
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +55,10 @@ def report():
         canvas.setFillColorRGB(0.05, 0.4, 0.42)
         canvas.drawString(90, 260, "Both basins reached the same peak.")
         canvas.drawString(90, 236, "The south basin cooled first.")
+        if number == 4:
+            canvas.linkRect("Last site", "last", [88, 380, 185, 402], relative=0)
+        elif number == 8:
+            canvas.bookmarkPage("last")
         canvas.showPage()
         # ReportLab has no UserUnit setter. Rotate the page, not the content stream.
         pdf_page = canvas._doc.Pages.pages[-1]
@@ -69,10 +74,13 @@ def test_exact_jump_click_keyboard_and_recycle(page, report, output_path):
     viewer = PDFViewer(object=report, highlights=[CELL], width=760, height=550)
     jump = pn.ui.Button(label="Show reading")
     jump.on_click(lambda _: viewer.scroll_to_highlight("south"))
+    add = pn.ui.Button(label="Mark north")
+    north = Highlight("north", 8, bbox=(298, 382, 339, 401))
+    add.on_click(lambda _: setattr(viewer, "highlights", [CELL, north]))
     clicks, hovers = [], []
     viewer.on_event("highlight_click", lambda event: clicks.append(event.data["detail"]))
     viewer.on_event("highlight_hover", lambda event: hovers.append(event.data["detail"]))
-    serve_component(page, pn.ui.Column(jump, viewer))
+    serve_component(page, pn.ui.Column(pn.ui.Row(jump, add), viewer))
     reader = page.locator(".pdf-reader")
     scroller = reader.locator(".pdf-pages")
     action = page.get_by_role("button", name="Show reading")
@@ -107,6 +115,10 @@ def test_exact_jump_click_keyboard_and_recycle(page, report, output_path):
     page.keyboard.press("Space")
     wait_until(lambda: clicks == [expected] * 3, page)
     scroller.evaluate("el => el.scrollTop = 0")
+    page.get_by_role("button", name="Mark north").click()
+    expect(reader.get_by_role("button", name="north")).to_be_attached()
+    expect(target).to_have_class("active")
+    assert scroller.evaluate("el => el.scrollTop") == 0
     action.click()
     wait_until(lambda: abs(target.bounding_box()["y"] - box["y"]) < 2, page)
     reader.get_by_role("button", name="Previous page").click()
@@ -143,6 +155,12 @@ def screen_points(page, quad, rotation):
         yield paper["y"] + scale * dy
 
 
+def polygon_points(polygon):
+    return polygon.evaluate("""el => Array.from(el.points).flatMap(p => {
+        const {x, y} = p.matrixTransform(el.getScreenCTM()); return [x, y]
+    })""")
+
+
 def test_corners_across_rotation_and_zoom(page, report):
     page.emulate_media(reduced_motion="reduce")
     skewed = Highlight("slope", 1, quads=[SKEW], color="teal", opacity=0.25)
@@ -154,9 +172,7 @@ def test_corners_across_rotation_and_zoom(page, report):
     assert target.evaluate("el => el.getAnimations().length") == 0
     for rotation in (90, 180, 270, 0):
         for button in ("Zoom in", "Zoom out", "Rotate clockwise"):
-            actual = polygon.evaluate("""el => Array.from(el.points).flatMap(p => {
-                const {x, y} = p.matrixTransform(el.getScreenCTM()); return [x, y]
-            })""")
+            actual = polygon_points(polygon)
             assert actual == pytest.approx(list(screen_points(page, SKEW, rotation)), abs=2)
             previous = polygon.element_handle()
             page.get_by_role("button", name=button).click()
@@ -165,12 +181,17 @@ def test_corners_across_rotation_and_zoom(page, report):
 
 
 def test_rotated_drag_through_overlay(page, report, output_path):
-    lines = [(88, 256, 358, 256, 358, 275, 88, 275), (88, 232, 300, 232, 300, 251, 88, 251)]
-    passage = Highlight("summary", 1, quads=lines)
+    passage = Highlight("summary", 1, quads=LINES)
     viewer = PDFViewer(object=report, highlights=[passage], width=820, height=710)
     clicks, selections = [], []
     viewer.on_event("highlight_click", clicks.append)
-    viewer.on_event("text_select", lambda event: selections.append(event.data["detail"]))
+
+    def mark_selection(event):
+        detail = event.data["detail"]
+        selections.append(detail)
+        viewer.highlights = [passage, Highlight("roundtrip", detail["page"], quads=detail["quads"])]
+
+    viewer.on_event("text_select", mark_selection)
     serve_component(page, viewer)
     reader = page.locator(".pdf-reader")
     first = reader.get_by_text("Both basins")
@@ -190,12 +211,14 @@ def test_rotated_drag_through_overlay(page, report, output_path):
         "Both basins reached the same peak. The south basin cooled first."
     )
     assert len(detail["quads"]) == 2
-    for quad, rect in zip(detail["quads"], [a, b], strict=True):
+    polygons = reader.get_by_role("button", name="roundtrip").locator("polygon")
+    expect(polygons).to_have_count(2)
+    for quad, rect, polygon in zip(detail["quads"], [a, b], polygons.all(), strict=True):
         x, y = rect["x"], rect["y"]
         right, bottom = x + rect["width"], y + rect["height"]
-        assert list(screen_points(page, quad, 90)) == pytest.approx(
-            [x, bottom, right, bottom, right, y, x, y], abs=2
-        )
+        expected = [x, bottom, right, bottom, right, y, x, y]
+        assert list(screen_points(page, quad, 90)) == pytest.approx(expected, abs=2)
+        assert polygon_points(polygon) == pytest.approx(expected, abs=2)
     # Exercise PDF.js's copy handler without overwriting the user's clipboard.
     copied = reader.locator(".textLayer").evaluate("""el => {
         const clipboardData = new DataTransfer()
@@ -204,6 +227,82 @@ def test_rotated_drag_through_overlay(page, report, output_path):
     }""")
     assert copied == detail["text"]
     reader.screenshot(path=f"{output_path}/rotated-selection.png")
+
+
+def test_hit_order_gaps_and_document_links(page, report):
+    highlights = [
+        Highlight("both", 4, quads=LINES),
+        Highlight("top", 4, quads=LINES[:1]),
+        Highlight("under-link", 4, bbox=(88, 380, 185, 402)),
+        CELL,
+    ]
+    viewer = PDFViewer(object=report, page=4, width=600, height=920, highlights=highlights)
+    clicks = []
+    viewer.on_event("highlight_click", lambda event: clicks.append(event.data["detail"]["id"]))
+    serve_component(page, viewer)
+    expect(page.locator(".pdf-link")).to_be_visible()
+    for y in (265, 253, 240):
+        page.mouse.click(*screen_points(page, (150, y), 0))
+    page.locator(".pdf-link").click()
+    expect(page.locator(".textLayer")).to_contain_text("SITE 08")
+    page.get_by_text("28.4", exact=True).last.click()
+    wait_until(lambda: "south" in clicks, page)
+    assert clicks == ["top", "both", "south"]
+
+
+def test_hit_testing_skips_unavailable_transforms(page, report):
+    viewer = PDFViewer(object=report, page=8, highlights=[CELL], width=600)
+    clicks = []
+    viewer.on_event("highlight_click", lambda event: clicks.append(event.data["detail"]["id"]))
+    serve_component(page, viewer)
+    layer = page.locator(".pdf-highlight-layer")
+    layer.evaluate("""svg => {
+        const {x, y} = svg.querySelector('polygon').getBoundingClientRect()
+        for (const matrix of [null, new DOMMatrix().scale(0)]) {
+            svg.getScreenCTM = () => matrix
+            svg.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: x, clientY: y}))
+        }
+        delete svg.getScreenCTM
+    }""")
+    page.get_by_text("28.4", exact=True).last.click()
+    wait_until(lambda: clicks == ["south"], page)
+
+
+def test_copy_menu_and_deselect_do_not_repeat_selection(page, report):
+    viewer = PDFViewer(object=report, page=4, width=600, height=920)
+    selections = []
+    viewer.on_event("text_select", lambda event: selections.append(event.data["detail"]["text"]))
+    serve_component(page, viewer)
+    first = page.get_by_text("Both basins")
+    first.dblclick()
+    wait_until(lambda: len(selections) == 1, page)
+    first.click(button="right")
+    page.keyboard.press("Escape")
+    first.click()
+    assert page.evaluate("document.getSelection().isCollapsed")
+    page.get_by_text("The south basin").dblclick()
+    wait_until(lambda: selections[-1] != selections[0], page)
+    assert len(selections) == 2
+
+
+def test_shift_arrow_extends_selection_instead_of_turning_page(page, report):
+    viewer = PDFViewer(object=report, page=4, width=600, height=920)
+    selections = []
+    viewer.on_event("text_select", lambda event: selections.append(event.data["detail"]))
+    serve_component(page, viewer)
+    page.get_by_text("Both basins").dblclick()
+    wait_until(lambda: len(selections) == 1, page)
+    # A key release during layout can see a collapsed page and a still-live text range.
+    page.locator(".pdf-page").evaluate("""paper => {
+        paper.getBoundingClientRect = () => new DOMRect()
+        paper.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true, shiftKey: true, key: 'ArrowRight'}))
+        delete paper.getBoundingClientRect
+    }""")
+    page.keyboard.press("Shift+ArrowRight")
+    wait_until(lambda: len(selections) > 1 or viewer.page != 4, page)
+    assert viewer.page == 4
+    assert selections[1]["text"] == page.evaluate("document.getSelection().toString()")
+    assert selections[1]["text"] != selections[0]["text"]
 
 
 def test_replacement_cancels_jump_and_keeps_focus(page, report):
