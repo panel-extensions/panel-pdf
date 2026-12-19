@@ -14,6 +14,7 @@ from bokeh.core.enums import NamedColor
 from bokeh.embed.bundle import extension_dirs
 from panel import config
 from panel.custom import JSComponent
+from panel.models.reactive_html import DOMEvent
 from pyviz_comms import Comm
 
 _DIST = Path(__file__).parent / "dist"
@@ -64,6 +65,26 @@ def _quad(values):
     if not all(map(isfinite, turns)) or not (min(turns) > 0 or max(turns) < 0):
         raise ValueError("Expected four corners in perimeter order around a convex quad.")
     return quad
+
+
+def _ocr_word(word):
+    if not isinstance(word, dict) or word.keys() != {"text", "quad", "confidence"}:
+        raise ValueError("Expected an OCR word with text, quad and confidence.")
+    text, confidence = word["text"], word["confidence"]
+    if (
+        not isinstance(text, str)
+        or not 1 <= len(text) <= 256
+        or not text.strip()
+        or re.search(r"[\x00\ud800-\udfff]", text)
+    ):
+        raise ValueError("Expected 1 to 256 characters of OCR text per word.")
+    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+        raise ValueError("Expected OCR confidence between 0 and 1.")
+    quad = _quad(word["quad"])
+    x, y, right, top, _, _, left, bottom = quad
+    if (right - x) * (bottom - y) >= (top - y) * (left - x):
+        raise ValueError("Expected OCR corners clockwise from the top left.")
+    return dict(text=text, quad=quad, confidence=confidence)
 
 
 class _PDFSource(param.Parameter):
@@ -160,6 +181,35 @@ class _Highlights(param.List):
             raise ValueError("Highlight IDs must be unique.")
 
 
+class _OCRTextLayers(param.Dict):
+    def __set__(self, obj, val):
+        if not isinstance(val, dict) or len(val) > 8:
+            raise ValueError("Expected a dictionary of up to 8 OCR pages.")
+        layers = {}
+        count = length = 0
+        for page, layer in val.items():
+            if type(page) is not int or not 1 <= page <= 2**31 - 1:
+                raise ValueError("Expected a positive OCR page number.")
+            if not isinstance(layer, dict) or layer.keys() != {"generation", "words"}:
+                raise ValueError("Expected an OCR layer with generation and words.")
+            generation = layer["generation"]
+            if type(generation) is not int or generation < 0:
+                raise ValueError("Expected a nonnegative document generation.")
+            # A late reply must not overwrite the current document's words.
+            if obj is not None and generation != obj.document_generation:
+                return
+            words = layer["words"]
+            if not isinstance(words, (list, tuple)) or count + len(words) > 4096:
+                raise ValueError("Expected a sequence of at most 4096 OCR words in total.")
+            count += len(words)
+            checked = [_ocr_word(word) for word in words]
+            length += sum(len(word["text"]) for word in checked)
+            if length > 65536:
+                raise ValueError("Expected at most 65536 characters of OCR text in total.")
+            layers[page] = dict(generation=generation, words=checked)
+        super().__set__(obj, layers)
+
+
 class PDFViewer(JSComponent):
     """Read, search and highlight a PDF in a Panel app or notebook.
 
@@ -188,6 +238,14 @@ class PDFViewer(JSComponent):
         ID to emphasize and bring into view. Set to None to clear the emphasis.""",
     )
 
+    document_generation: int = param.Integer(
+        default=0,
+        constant=True,
+        bounds=(0, None),
+        doc="""
+        Generation of the current document. Increments when object changes.""",
+    )
+
     highlights: list[Highlight] = _Highlights(
         default=[],
         item_type=Highlight,
@@ -200,6 +258,15 @@ class PDFViewer(JSComponent):
         default=None,
         doc="""
         Same-origin URL, bytes, Path, BytesIO, or None. Local inputs are copied once, up to 8 MiB.""",
+    )
+
+    ocr_text_layers: dict = _OCRTextLayers(
+        default={},
+        doc="""
+        One-based page numbers mapped to {generation, words}. Each word supplies
+        text, a quad (top left clockwise in unrotated PDF space) and confidence
+        from 0 to 1. Supply words in reading order. Listen for ocr_request for
+        the visible page and generation. Replacing the document clears the layers.""",
     )
 
     page: int = param.Integer(
@@ -243,6 +310,22 @@ class PDFViewer(JSComponent):
         self.param.watch(
             self._sync_highlights, ["object", "highlights", "active_highlight"], onlychanged=False
         )
+
+    @param.depends("object", watch=True)
+    def _reset_ocr(self):
+        with param.edit_constant(self):
+            self.document_generation += 1
+        self.ocr_text_layers = {}
+
+    def _process_event(self, event):
+        if isinstance(event, DOMEvent) and event.node in ("ocr_request", "text_select"):
+            detail = event.data.get("detail")
+            if not isinstance(detail, dict) or detail.get("generation") != self.document_generation:
+                return
+            if event.node == "text_select":
+                # Preserve the selection API while discarding events still in transit at replacement.
+                del detail["generation"]
+        super()._process_event(event)
 
     def _sync_highlights(self, *events):
         if self._restoring_target:
@@ -297,6 +380,8 @@ class PDFViewer(JSComponent):
         props = super()._process_param_change(params)
         if "highlights" in props:
             props["highlights"] = [h._to_model() for h in props["highlights"]]
+        if "ocr_text_layers" in props:
+            props["ocr_text_layers"] = {str(page): layer for page, layer in self.ocr_text_layers.items()}
         return props
 
     def _get_model(self, doc, root=None, parent=None, comm=None):

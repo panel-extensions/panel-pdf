@@ -41,7 +41,7 @@ While the viewer has focus:
 | 0 | Fit the page width |
 | R | Rotate clockwise |
 
-Select text to copy it. An image-only scan has no text to search or select.
+Select text to copy it. **Find in PDF** searches the PDF's own text. For an image-only scan you can supply recognized words for selection and copying.
 
 ## Highlight a region and read selections
 
@@ -77,9 +77,60 @@ viewer.on_event("text_select", mark_selection)
 
 The viewer sends at most 4096 UTF-16 code units of text and 256 quads. Treat browser events as user input, not verified document contents.
 
+## Select text on a scan
+
+`PDFViewer` doesn't run OCR. If you have word boxes, give them to `ocr_text_layers` in reading order. The viewer puts transparent text over the image, so you can select and copy it or use the same `text_select` callback as for a native page. It ignores OCR on pages that already have text.
+
+![South basin selected on a rotated scan beside its highlighted reading](images/rotated-ocr.png)
+
+This example uses Pillow to make a one-page scan. At 72 dpi each pixel corresponds to one PDF unit, but PDF y coordinates increase upwards. For example, the top of the word at pixel 48 has PDF y coordinate `160 - 48 = 112`.
+
+```python
+from io import BytesIO
+
+import panel as pn
+from PIL import Image, ImageDraw, ImageFont
+from panel_pdf import PDFViewer
+
+image = Image.new("RGB", (320, 160), "white")
+font = ImageFont.load_default(size=24)  # Pillow 10.1 or later
+draw = ImageDraw.Draw(image)
+draw.text((32, 48), "South", font=font, fill="black", anchor="lt")
+draw.text((106, 48), "basin", font=font, fill="black", anchor="lt")
+scan = BytesIO()
+image.save(scan, format="PDF", resolution=72)
+
+words = [
+    dict(text="South", quad=(32, 112, 98, 112, 98, 88, 32, 88), confidence=0.97),
+    dict(text="basin", quad=(106, 112, 164, 112, 164, 88, 106, 88), confidence=0.89),
+]
+viewer = PDFViewer(object=scan, ocr_text_layers={1: {"generation": 0, "words": words}})
+viewer.on_event("text_select", lambda event: print(event.data["detail"]))
+pn.serve(viewer)
+```
+
+Start each quad at the word's top left and go clockwise in the original, unrotated PDF coordinates. Confidence ranges from 0 to 1 and doesn't affect which words appear. It joins words with spaces and treats markup as plain text.
+
+On a live server or kernel, you can supply just the visible page. Instead of passing `ocr_text_layers` up front, register this callback before showing the viewer:
+
+```python
+viewer = PDFViewer(object=scan)
+
+def on_request(event):
+    request = event.data["detail"]
+    if request["page"] == 1 and request["generation"] == viewer.document_generation:
+        viewer.ocr_text_layers = {1: {"generation": request["generation"], "words": words}}
+
+viewer.on_event("ocr_request", on_request)
+```
+
+`ocr_request` fires when a page without native text or supplied words comes into view. Thumbnails don't request words. If you fetch words asynchronously, check access, page and generation again before sending them. Return the **requested** generation, not the current one. Replacing `object` clears the layers, and the viewer ignores replies for other generations. Only the visible page has a text layer in the browser, but all the words you supply are sent to it, including in saved HTML.
+
 ## PDFViewer parameters
 
 - **object**: a relative or absolute HTTP(S) URL on the app's origin, `bytes`, `pathlib.Path`, `io.BytesIO`, or `None` to clear the viewer. Pass a `Path` only for a trusted local file. The viewer snapshots local inputs as bytes on assignment, up to 8 MiB, without moving the stream position. A string is always a URL.
+- **document_generation**: a read-only counter starting at 0. Changing `object` increments it.
+- **ocr_text_layers**: a dictionary keyed by one-based page number. Supply up to 8 pages, 4096 words and 65,536 characters in total, with at most 256 characters per word. Assign a new dictionary to update the words or `{}` to remove them.
 - **page**: an integer starting at 1. Replacing the document keeps the page number, clamped to the last page. Use `viewer.param.update(object=data, page=1)` to start at the beginning.
 - **zoom**: a factor from 0.25 to 4, relative to the fitted width. The default is 1. The viewer limits the rendered page to 8192 CSS pixels per side.
 - **rotation**: `0` (default), `90`, `180` or `270` degrees clockwise from the page's original orientation.
