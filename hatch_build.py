@@ -90,9 +90,20 @@ def copy_assets(root, pdfjs, dist):
         filename = f"Arimo-{style}.ttf"
         shutil.copy(arimo / name / f"Arimo_{name}.ttf", fonts / filename)
         worker = worker.replace(f"LiberationSans-{style}.ttf", filename)
-    (assets / "pdf.worker.js").write_text(
-        "// Modified by panel-pdf to use Arimo for sans-serif fallback.\n" + worker, "utf-8"
+    # File URLs cannot start a Blob module worker in Chromium. The dedicated
+    # worker needs no module exports, so also make it usable as a classic script.
+    notice = worker[: worker.index(";//")]
+    script = subprocess.check_output(
+        [
+            shutil.which("esbuild") or "esbuild",
+            "--format=iife",
+            "--define:import.meta.url=self.location.href",
+            f"--banner={notice}// Repackaged for panel-pdf with Arimo sans-serif fallback.",
+        ],
+        cwd=root,
+        input=worker.encode("utf-8"),
     )
+    (assets / "pdf.worker.js").write_bytes(script)
 
 
 class CustomBuildHook(BuildHookInterface):

@@ -1,48 +1,225 @@
 // The web layer reads globalThis.pdfjsLib when its module is evaluated.
-import { AnnotationMode, getDocument, PDFWorker, version } from 'pdfjs-dist/build/pdf.mjs'
-import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs'
+import { AnnotationMode, AnnotationType, getDocument, PDFDataRangeTransport, PDFWorker, version } from 'pdfjs-dist/build/pdf.mjs'
+import { EventBus, FindState, PDFFindController, PDFLinkService, TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs'
 
-const assets = new URL(`../../_resources/pdfjs/dist/${version}/`, import.meta.url)
+const chunkSize = 65536
 
-async function readPDF(source, signal) {
+async function readPDF(source, signal, failed) {
   // PDF.js transfers the buffer to its worker. Keep the model's copy intact.
-  if (source instanceof Uint8Array) return source.slice()
-  if (typeof source !== 'string') return new Uint8Array(source.slice(0))
+  if (source instanceof Uint8Array) return { data: source.slice() }
+  if (typeof source !== 'string') return { data: new Uint8Array(source.slice(0)) }
   const url = new URL(source, location.href)
   if (!['http:', 'https:'].includes(url.protocol) || url.origin !== location.origin) {
     throw new Error('Expected a same-origin URL')
   }
-  const response = await fetch(url, { signal, mode: 'same-origin', redirect: 'error' })
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  return new Uint8Array(await response.arrayBuffer())
+  let length, etag
+  async function request(begin, end) {
+    const headers = { Range: `bytes=${begin}-${end - 1}` }
+    if (etag) headers['If-Range'] = etag
+    const response = await fetch(url, {
+      headers, signal, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    })
+    if (!length && response.status === 200) return new Uint8Array(await response.arrayBuffer())
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range'))
+    if (response.status !== 206 || !match || +match[1] !== begin ||
+        +match[2] !== Math.min(end, +match[3]) - 1 || (length && +match[3] !== length)) {
+      throw new Error('Invalid PDF range response')
+    }
+    length = +match[3]
+    const tag = response.headers.get('ETag')
+    if (etag && tag && tag !== etag) throw new Error('PDF changed during loading')
+    if (tag?.startsWith('"')) etag = tag
+    const data = new Uint8Array(await response.arrayBuffer())
+    if (data.length !== +match[2] + 1 - begin) throw new Error('Incomplete PDF range')
+    return data
+  }
+  const first = await request(0, chunkSize)
+  if (!length || length === first.length) return { data: first }
+  const range = new PDFDataRangeTransport(length, first, true)
+  // PDF.js can coalesce adjacent missing chunks into a single request.
+  range.requestDataRange = async (begin, end) => {
+    try {
+      const data = new Uint8Array(end - begin)
+      for (let offset = begin; offset < end; offset += chunkSize) {
+        data.set(await request(offset, Math.min(end, offset + chunkSize)), offset - begin)
+      }
+      if (!signal.aborted) range.onDataRange(begin, data)
+    } catch {
+      failed()
+    }
+  }
+  return { range, rangeChunkSize: chunkSize, disableStream: true, disableAutoFetch: true }
+}
+
+function resources(doc, files) {
+  if (files) {
+    const blob = new Blob([files['pdf.worker.js']], { type: 'text/javascript' })
+    doc.workerURL = URL.createObjectURL(blob)
+    return {
+      useWorkerFetch: false,
+      BinaryDataFactory: class {
+        async fetch({ filename }) {
+          return new Uint8Array(files[filename].slice(0))
+        }
+      },
+    }
+  }
+  const assets = new URL(`./${version}/`, import.meta.url)
+  doc.workerURL = new URL('pdf.worker.js', assets)
+  return {
+    cMapUrl: `${assets}cmaps/`, standardFontDataUrl: `${assets}standard_fonts/`,
+    wasmUrl: `${assets}wasm/`, iccUrl: `${assets}iccs/`,
+  }
+}
+
+// Find offsets refer to the concatenated text, not individual text layer spans.
+function highlighter({ bus, find }, pageIndex, signal) {
+  let spans, strings
+  function update() {
+    const matches = find.highlightMatches && find.pageMatches[pageIndex] || []
+    const lengths = find.pageMatchesLength[pageIndex]
+    let offset = 0, index = 0, selected
+    for (const [i, str] of strings.entries()) {
+      const span = spans[i]
+      if (span.childElementCount) span.textContent = str
+      const end = offset + str.length
+      let cursor = 0
+      while (matches[index] < end) {
+        const start = Math.max(0, matches[index] - offset)
+        const stop = matches[index] + lengths[index] - offset
+        if (!cursor) span.replaceChildren()
+        const mark = document.createElement('span')
+        mark.className = 'highlight appended'
+        if (find.selected.pageIdx === pageIndex && find.selected.matchIdx === index) {
+          mark.classList.add('selected')
+          selected ??= mark
+        }
+        mark.textContent = str.slice(start, stop)
+        span.append(str.slice(cursor, start), mark)
+        cursor = stop
+        if (stop > str.length) break
+        index++
+      }
+      if (cursor) span.append(str.slice(cursor))
+      offset = end
+    }
+    if (selected) {
+      // PDF.js normally scrolls the entire notebook to the top of each match.
+      const element = {
+        scrollIntoView: () => selected.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' }),
+      }
+      find.scrollMatchIntoView({ element, pageIndex, matchIndex: find.selected.matchIdx })
+    }
+  }
+  return {
+    setTextMapping(divs, items) { spans = divs; strings = items },
+    enable() {
+      bus.on('updatetextlayermatches', event => {
+        if (event.pageIndex === -1 || event.pageIndex === pageIndex) update()
+      }, { signal })
+    },
+    disable() {}, // The page's abort signal removes the listener.
+  }
+}
+
+function addLinks(paper, annotations, viewport, doc) {
+  for (const { annotationType, dest, rect } of annotations) {
+    if (annotationType !== AnnotationType.LINK || !dest) continue
+    const [x, y] = viewport.convertToViewportPoint(rect[0], rect[1])
+    const [x2, y2] = viewport.convertToViewportPoint(rect[2], rect[3])
+    const link = document.createElement('button')
+    link.type = 'button'
+    link.ariaLabel = 'Go to document destination'
+    link.className = 'pdf-link'
+    Object.assign(link.style, {
+      left: `${Math.min(x, x2)}px`, top: `${Math.min(y, y2)}px`,
+      width: `${Math.abs(x2 - x)}px`, height: `${Math.abs(y2 - y)}px`,
+    })
+    link.onclick = () => doc.links.goToDestination(dest)
+    paper.append(link)
+  }
+}
+
+function renderCanvas(page, viewport, signal) {
+  const canvas = document.createElement('canvas')
+  const ratio = Math.min(devicePixelRatio, 2, Math.sqrt(16e6 / (viewport.width * viewport.height)))
+  canvas.width = Math.ceil(viewport.width * ratio)
+  canvas.height = Math.ceil(viewport.height * ratio)
+  const task = page.render({
+    canvas, viewport, transform: [ratio, 0, 0, ratio, 0, 0], annotationMode: AnnotationMode.DISABLE,
+  })
+  signal.addEventListener('abort', () => {
+    task.cancel()
+    page.cleanup()
+  }, { once: true })
+  return task.promise.then(() => canvas)
 }
 
 export function render({ model, el }) {
   el.innerHTML = `
-    <section class="pdf-reader" aria-label="PDF viewer">
+    <section class="pdf-reader" aria-label="PDF viewer" tabindex="0">
       <nav aria-label="PDF pages">
-        <button type="button" aria-label="Previous page" disabled>‹</button>
-        <output></output>
-        <button type="button" aria-label="Next page" disabled>›</button>
+        <button type="button" aria-label="Thumbnails" aria-expanded="false">▤</button>
+        <div>
+          <button type="button" aria-label="Previous page">‹</button>
+          <output>Loading PDF…</output>
+          <button type="button" aria-label="Next page">›</button>
+        </div>
+        <div>
+          <button type="button" aria-label="Zoom out">−</button>
+          <button type="button" aria-label="Fit width" class="pdf-zoom"></button>
+          <button type="button" aria-label="Zoom in">+</button>
+          <button type="button" aria-label="Rotate clockwise">↻</button>
+        </div>
+        <div class="pdf-find">
+          <input type="search" aria-label="Find in PDF" placeholder="Find in PDF">
+          <output></output>
+          <button type="button" aria-label="Previous match">↑</button>
+          <button type="button" aria-label="Next match">↓</button>
+        </div>
+        <small hidden>Browser only</small>
       </nav>
-      <div class="pdf-pages"></div>
+      <div class="pdf-body">
+        <aside aria-label="Page thumbnails" hidden></aside>
+        <div class="pdf-pages"></div>
+      </div>
     </section>`
-  const [previous, next] = el.querySelectorAll('button')
-  const label = el.querySelector('output')
+  const reader = el.querySelector('section')
+  const [toggle, previous, next, minus, zoom, plus, rotate, up, down] = el.querySelectorAll('nav button')
+  const [label, matches] = el.querySelectorAll('output')
+  const query = el.querySelector('input')
   const pages = el.querySelector('.pdf-pages')
-  let current, drawing, width
+  const rail = el.querySelector('aside')
+  const { files, dark, static: standalone } = model.esm_constants
+  if (dark) reader.style.colorScheme = 'dark'
+  el.querySelector('small').hidden = !standalone
+  let current, drawing, width, visible = false
+  const thumbnails = new Map()
+
+  function resetThumbnails() {
+    lazy.disconnect()
+    for (const task of thumbnails.values()) task.abort()
+    thumbnails.clear()
+    rail.replaceChildren()
+  }
 
   function close() {
     drawing?.abort()
+    resetThumbnails()
+    pages.replaceChildren()
+    matches.textContent = ''
+    for (const button of reader.querySelectorAll('nav button')) button.disabled = true
     const doc = current
     current = null
     if (!doc) return
     doc.controller.abort()
+    doc.find?.setDocument(null)
     // A worker still loading its module cannot acknowledge a destroy request.
     const destroyed = doc.loading?.destroy().catch(console.error)
     function terminate() {
       doc.worker?.destroy()
       doc.port?.terminate()
+      if (files && doc.workerURL) URL.revokeObjectURL(doc.workerURL)
     }
     if (doc.pdf) destroyed.then(terminate)
     else terminate()
@@ -51,16 +228,69 @@ export function render({ model, el }) {
   function fail(doc) {
     if (doc !== current) return
     close()
-    previous.disabled = next.disabled = true
     label.textContent = 'Could not open PDF'
     pages.textContent = 'Check that the file is a valid PDF and the URL is on this site.'
   }
 
+  async function thumbnail(button) {
+    const doc = current
+    const task = new AbortController()
+    thumbnails.set(button, task)
+    try {
+      const page = await doc.pdf.getPage(Number(button.value))
+      if (task.signal.aborted) return
+      const rotation = (page.rotate + model.rotation) % 360
+      const natural = page.getViewport({ scale: 1, rotation })
+      const scale = Math.min(96 / natural.width, 120 / natural.height)
+      const canvas = await renderCanvas(page, page.getViewport({ scale, rotation }), task.signal)
+      canvas.style.width = `${natural.width * scale}px`
+      if (!task.signal.aborted) button.prepend(canvas)
+    } catch {
+      if (!task.signal.aborted) fail(doc)
+    }
+  }
+
+  const lazy = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!rail.contains(target)) continue
+      if (!isIntersecting) {
+        thumbnails.get(target)?.abort()
+        thumbnails.delete(target)
+        target.querySelector('canvas')?.remove()
+      } else if (!thumbnails.has(target)) thumbnail(target)
+    }
+  }, { root: rail })
+
+  function showThumbnails() {
+    resetThumbnails()
+    if (rail.hidden || !visible || !current?.pdf) return
+    for (let number = 1; number <= current.pdf.numPages; number++) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.value = button.textContent = number
+      button.ariaLabel = `Show page ${number}`
+      button.onclick = () => model.page = number
+      rail.append(button)
+      lazy.observe(button)
+    }
+    selectThumbnail()
+  }
+
+  function selectThumbnail() {
+    rail.querySelector('[aria-current]')?.removeAttribute('aria-current')
+    const selected = rail.children[model.page - 1]
+    if (!selected) return
+    selected.ariaCurrent = 'page'
+    if (selected.offsetTop < rail.scrollTop || selected.offsetTop + selected.offsetHeight > rail.scrollTop + rail.clientHeight) {
+      rail.scrollTop = selected.offsetTop - (rail.clientHeight - selected.offsetHeight) / 2
+    }
+  }
+
   async function draw() {
+    drawing?.abort()
     const doc = current
     if (!doc?.pdf) return
     const count = doc.pdf.numPages
-    if (count < 1) return fail(doc)
     const number = Math.max(1, Math.min(model.page, count))
     if (number !== model.page) {
       model.page = number
@@ -68,42 +298,39 @@ export function render({ model, el }) {
     }
     previous.disabled = number === 1
     next.disabled = number === count
+    minus.disabled = model.zoom <= 0.25
+    plus.disabled = model.zoom >= 4
+    zoom.textContent = `${Math.round(model.zoom * 100)}%`
     label.textContent = `Page ${number} of ${count}`
-    drawing?.abort()
+    selectThumbnail()
+    pages.replaceChildren()
+    if (!width || !visible) return
     drawing = new AbortController()
     const { signal } = drawing
-    pages.replaceChildren()
-    pages.scrollTop = 0
-    if (!width) return
     try {
       const page = await doc.pdf.getPage(number)
       if (signal.aborted) return
-      const natural = page.getViewport({ scale: 1 })
-      const scale = Math.min(width / natural.width, 2, 8192 / natural.height)
-      const viewport = page.getViewport({ scale })
+      const rotation = (page.rotate + model.rotation) % 360
+      const natural = page.getViewport({ scale: 1, rotation })
+      const scale = Math.min(width * model.zoom / natural.width, 8192 / Math.max(natural.width, natural.height))
+      const viewport = page.getViewport({ scale, rotation })
       const paper = document.createElement('div')
       paper.className = 'pdf-page'
       paper.style.setProperty('--total-scale-factor', scale * page.userUnit)
       paper.style.width = `${viewport.width}px`
       paper.style.height = `${viewport.height}px`
-      const canvas = document.createElement('canvas')
-      const ratio = Math.min(devicePixelRatio, 2, Math.sqrt(16e6 / (viewport.width * viewport.height)))
-      canvas.width = Math.ceil(viewport.width * ratio)
-      canvas.height = Math.ceil(viewport.height * ratio)
-      const task = page.render({
-        canvas, viewport, transform: [ratio, 0, 0, ratio, 0, 0],
-        annotationMode: AnnotationMode.DISABLE,
-      })
-      const text = new TextLayerBuilder({ pdfPage: page })
-      signal.addEventListener('abort', () => {
-        task.cancel()
-        text.cancel()
-        page.cleanup()
-      }, { once: true })
-      await Promise.all([task.promise, text.render({ viewport })])
+      const text = new TextLayerBuilder({ pdfPage: page, highlighter: highlighter(doc, number - 1, signal) })
+      signal.addEventListener('abort', () => text.cancel(), { once: true })
+      const [canvas, annotations] = await Promise.all([
+        renderCanvas(page, viewport, signal), page.getAnnotations(), text.render({ viewport }),
+      ])
       if (signal.aborted) return
       paper.append(canvas, text.div)
+      addLinks(paper, annotations, viewport, doc)
       pages.append(paper)
+      pages.scrollTo(0, 0)
+      doc.bus.dispatch('updatetextlayermatches', { pageIndex: number - 1 })
+      doc.bus.dispatch('textlayerrendered', { pageNumber: number, source: { textLayer: text } })
     } catch (error) {
       if (!signal.aborted) {
         console.error('PDF page rendering failed', error)
@@ -112,31 +339,67 @@ export function render({ model, el }) {
     }
   }
 
+  function search(again = false, findPrevious = false) {
+    query.value = model.search_query
+    const doc = current
+    if (!doc?.find) return
+    up.disabled = down.disabled = !query.value
+    if (!query.value) {
+      doc.bus.dispatch('findbarclose', {})
+      matches.textContent = ''
+      return
+    }
+    doc.bus.dispatch('find', { query: query.value, type: again ? 'again' : '', findPrevious, highlightAll: true })
+  }
+
+  function navigation(doc) {
+    const bus = doc.bus = new EventBus()
+    const links = doc.links = new PDFLinkService({ eventBus: bus })
+    links.setDocument(doc.pdf)
+    links.setViewer({
+      get currentPageNumber() { return model.page },
+      set currentPageNumber(number) { if (doc === current) model.page = number },
+      scrollPageIntoView({ pageNumber }) { this.currentPageNumber = pageNumber },
+    })
+    doc.find = new PDFFindController({ eventBus: bus, linkService: links })
+    doc.find.onIsPageVisible = number => model.page === number
+    doc.find.setDocument(doc.pdf)
+    function update({ matchesCount: { current: index, total }, state }) {
+      if (doc !== current || !model.search_query) return
+      matches.textContent = state === FindState.PENDING ? '…' : `${index}/${total}`
+    }
+    bus.on('updatefindmatchescount', update)
+    bus.on('updatefindcontrolstate', update)
+  }
+
   async function open() {
     close()
-    previous.disabled = next.disabled = true
-    pages.replaceChildren()
     const source = model.object
     label.textContent = source == null ? 'No PDF' : 'Loading PDF…'
-    if (source == null) return
+    if (source == null || !visible) return
     const doc = current = { controller: new AbortController() }
     const { signal } = doc.controller
     try {
-      const data = await readPDF(source, signal)
+      const input = await readPDF(source, signal, () => fail(doc))
       if (signal.aborted) return
-      doc.port = new Worker(new URL('pdf.worker.js', assets), { type: 'module' })
+      const options = resources(doc, files)
+      doc.port = new Worker(doc.workerURL, { type: files ? 'classic' : 'module' })
       doc.port.addEventListener('error', () => {
         doc.pdf = null
         fail(doc)
       }, { signal })
       doc.worker = new PDFWorker({ port: doc.port })
       doc.loading = getDocument({
-        data, worker: doc.worker, disableWorkerRendering: true, useSystemFonts: false,
-        cMapUrl: `${assets}cmaps/`, standardFontDataUrl: `${assets}standard_fonts/`,
-        wasmUrl: `${assets}wasm/`, iccUrl: `${assets}iccs/`,
+        ...input, ...options, worker: doc.worker, disableWorkerRendering: true, useSystemFonts: false,
       })
       doc.pdf = await doc.loading.promise
-      if (!signal.aborted) draw()
+      if (signal.aborted) return
+      if (!doc.pdf.numPages) return fail(doc)
+      for (const button of reader.querySelectorAll('nav button')) button.disabled = false
+      navigation(doc)
+      draw()
+      showThumbnails()
+      search()
     } catch {
       fail(doc)
     }
@@ -149,18 +412,64 @@ export function render({ model, el }) {
     draw()
   })
   observer.observe(pages)
-  previous.onclick = () => {
-    if (current?.pdf && model.page > 1) model.page--
+  let intersecting = false
+  function updateVisibility() {
+    if (visible === (intersecting && !document.hidden)) return
+    visible = intersecting && !document.hidden
+    if (visible && !current) open()
+    else {
+      draw()
+      showThumbnails()
+    }
   }
-  next.onclick = () => {
-    if (current?.pdf && model.page < current.pdf.numPages) model.page++
+  const visibility = new IntersectionObserver(([entry]) => {
+    intersecting = entry.isIntersecting
+    updateVisibility()
+  })
+  document.addEventListener('visibilitychange', updateVisibility)
+  visibility.observe(reader)
+  toggle.onclick = () => {
+    rail.hidden = !rail.hidden
+    toggle.ariaExpanded = String(!rail.hidden)
+    showThumbnails()
+  }
+  previous.onclick = () => model.page--
+  next.onclick = () => model.page++
+  minus.onclick = () => model.zoom = Math.max(0.25, model.zoom - 0.25)
+  plus.onclick = () => model.zoom = Math.min(4, model.zoom + 0.25)
+  zoom.onclick = () => model.zoom = 1
+  rotate.onclick = () => model.rotation = (model.rotation + 90) % 360
+  query.value = model.search_query
+  query.oninput = () => model.search_query = query.value
+  up.onclick = () => search(true, true)
+  down.onclick = () => search(true)
+  reader.onkeydown = event => {
+    const { key, ctrlKey, metaKey, altKey, shiftKey, target } = event
+    if (altKey) return
+    if (ctrlKey || metaKey) {
+      if (key !== 'f') return
+      query.select()
+    } else if (target === query) {
+      if (key !== 'Enter') return
+      search(true, shiftKey)
+    } else {
+      const button = { ArrowRight: next, PageDown: next, ArrowLeft: previous, PageUp: previous,
+        '+': plus, '=': plus, '-': minus, '0': zoom, r: rotate }[key]
+      if (!button) return
+      button.click()
+    }
+    event.preventDefault()
+    event.stopPropagation()
   }
   model.on('object', open)
   model.on('page', draw)
+  model.on('zoom', draw)
+  model.on('rotation', () => { draw(); showThumbnails() })
+  model.on('search_query', () => search())
   model.on('remove', () => {
     observer.disconnect()
-    previous.onclick = next.onclick = null
+    visibility.disconnect()
+    document.removeEventListener('visibilitychange', updateVisibility)
     close()
   })
-  open()
 }

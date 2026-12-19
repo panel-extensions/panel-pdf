@@ -1,6 +1,6 @@
 # panel-pdf
 
-Display a PDF in a served [Panel](https://panel.holoviz.org/) app with selectable text and a page number you can read or set in Python. The wheel includes PDF.js and its worker, so the browser needs no CDN. Panel's built-in PDF pane stays unchanged.
+Read and search a PDF in a [Panel](https://panel.holoviz.org/) app or [Jupyter notebook](docs/index.md#use-a-live-notebook-offline). You can read and set the page, zoom, rotation and search text from Python. The wheel includes PDF.js and its worker, so the viewer needs no CDN.
 
 ![Offline viewer showing the first page of a survey](docs/images/offline.png)
 
@@ -34,6 +34,8 @@ pixi run lint
 pixi run docs-build
 ```
 
-The tests exercise the installed wheel. For local development, `pixi run postinstall` rebuilds the assets and installs the package in editable mode. Source builds require Node.js with npm and esbuild. The Hatch hook uses `npm ci`, so builds need registry access or a populated npm cache. Running the wheel needs only Python dependencies and a modern browser.
+The tests exercise the installed wheel. To include the live offline notebook tests, run `pixi run pip install jupyterlab ipykernel` before `pixi run test`.
+
+For local development, `pixi run postinstall` rebuilds the assets and installs the package in editable mode. Source builds require Node.js with npm and esbuild. The Hatch hook uses `npm ci`, so builds need registry access or a populated npm cache. Running the wheel needs only Python dependencies and a modern browser.
 
 The extension uses the BSD 3-Clause license. See [Third-party assets](docs/assets.md) for redistribution and update instructions.
