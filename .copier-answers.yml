@@ -1,0 +1,13 @@
+# This file is managed by Copier; DO NOT EDIT OR REMOVE.
+_commit: 7e940d9
+_src_path: https://github.com/panel-extensions/copier-template-panel-extension
+add_autobump_workflow: false
+author_email: developers@holoviz.org
+author_name: Panel PDF contributors
+docs_url: https://panel-extensions.github.io/panel-pdf/
+extension_type: panel
+github_url: https://github.com/panel-extensions/panel-pdf
+github_user: panel-extensions
+minimal_python_version: py311
+project_short_description: An offline PDF.js viewer for Panel
+project_slug: panel-pdf
