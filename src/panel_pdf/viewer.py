@@ -75,7 +75,7 @@ def _ocr_word(word):
         not isinstance(text, str)
         or not 1 <= len(text) <= 256
         or not text.strip()
-        or re.search(r"[\x00\ud800-\udfff]", text)
+        or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", text)
     ):
         raise ValueError("Expected 1 to 256 characters of OCR text per word.")
     if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
@@ -195,9 +195,6 @@ class _OCRTextLayers(param.Dict):
             generation = layer["generation"]
             if type(generation) is not int or generation < 0:
                 raise ValueError("Expected a nonnegative document generation.")
-            # A late reply must not overwrite the current document's words.
-            if obj is not None and generation != obj.document_generation:
-                return
             words = layer["words"]
             if not isinstance(words, (list, tuple)) or count + len(words) > 4096:
                 raise ValueError("Expected a sequence of at most 4096 OCR words in total.")
@@ -207,6 +204,11 @@ class _OCRTextLayers(param.Dict):
             if length > 65536:
                 raise ValueError("Expected at most 65536 characters of OCR text in total.")
             layers[page] = dict(generation=generation, words=checked)
+        # Validate the entire reply, but never overwrite current words with a late reply.
+        if obj is not None and any(
+            layer["generation"] != obj.document_generation for layer in layers.values()
+        ):
+            return
         super().__set__(obj, layers)
 
 
@@ -227,8 +229,10 @@ class PDFViewer(JSComponent):
     (including Enter or Space) and ``highlight_hover`` report ``id`` and
     ``page`` in ``event.data['detail']``. ``text_select`` reports ``page``,
     ``text`` (up to 4096 UTF-16 code units) and up to 256 ``quads`` in the
-    same coordinates as `Highlight`. Treat these browser events as user
-    input, not verified document contents.
+    same coordinates as `Highlight`. ``ocr_request`` reports ``page`` and
+    ``generation`` when a page without native text or a supplied OCR layer
+    comes into view. Treat browser events as user input, not verified
+    document contents.
     """
 
     active_highlight: str | None = param.String(
@@ -320,9 +324,16 @@ class PDFViewer(JSComponent):
     def _process_event(self, event):
         if isinstance(event, DOMEvent) and event.node in ("ocr_request", "text_select"):
             detail = event.data.get("detail")
-            if not isinstance(detail, dict) or detail.get("generation") != self.document_generation:
+            if not isinstance(detail, dict):
                 return
-            if event.node == "text_select":
+            generation = detail.get("generation")
+            if type(generation) is not int or generation != self.document_generation:
+                return
+            if event.node == "ocr_request":
+                page = detail.get("page")
+                if type(page) is not int or page < 1:
+                    return
+            else:
                 # Preserve the selection API while discarding events still in transit at replacement.
                 del detail["generation"]
         super()._process_event(event)
@@ -381,7 +392,7 @@ class PDFViewer(JSComponent):
         if "highlights" in props:
             props["highlights"] = [h._to_model() for h in props["highlights"]]
         if "ocr_text_layers" in props:
-            props["ocr_text_layers"] = {str(page): layer for page, layer in self.ocr_text_layers.items()}
+            props["ocr_text_layers"] = {str(page): layer for page, layer in props["ocr_text_layers"].items()}
         return props
 
     def _get_model(self, doc, root=None, parent=None, comm=None):

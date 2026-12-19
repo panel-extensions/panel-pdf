@@ -109,7 +109,7 @@ viewer.on_event("text_select", lambda event: print(event.data["detail"]))
 pn.serve(viewer)
 ```
 
-Start each quad at the word's top left and go clockwise in the original, unrotated PDF coordinates. Confidence ranges from 0 to 1 and doesn't affect which words appear. It joins words with spaces and treats markup as plain text.
+Start each quad at the word's top left and go clockwise in the original, unrotated PDF coordinates. Confidence ranges from 0 to 1 and doesn't affect which words appear. The viewer joins words with spaces and treats markup as plain text. Omit control characters such as tabs and line breaks from each word.
 
 On a live server or kernel, you can supply just the visible page. Instead of passing `ocr_text_layers` up front, register this callback before showing the viewer:
 
@@ -124,13 +124,13 @@ def on_request(event):
 viewer.on_event("ocr_request", on_request)
 ```
 
-`ocr_request` fires when a page without native text or supplied words comes into view. Thumbnails don't request words. If you fetch words asynchronously, check access, page and generation again before sending them. Return the **requested** generation, not the current one. Replacing `object` clears the layers, and the viewer ignores replies for other generations. Only the visible page has a text layer in the browser, but all the words you supply are sent to it, including in saved HTML.
+`ocr_request` fires when a page without native text or a supplied OCR layer comes into view. Supply `words=[]` for a blank page to prevent further requests for it. Thumbnails don't request words. If you fetch words asynchronously, check access, page and generation again before sending them. Return the **requested** generation, not the current one. Replacing `object` clears the layers, and the viewer ignores replies for other generations. Only the visible page has a text layer in the browser, but all the words you supply are sent to it, including in saved HTML.
 
 ## PDFViewer parameters
 
 - **object**: a relative or absolute HTTP(S) URL on the app's origin, `bytes`, `pathlib.Path`, `io.BytesIO`, or `None` to clear the viewer. Pass a `Path` only for a trusted local file. The viewer snapshots local inputs as bytes on assignment, up to 8 MiB, without moving the stream position. A string is always a URL.
 - **document_generation**: a read-only counter starting at 0. Changing `object` increments it.
-- **ocr_text_layers**: a dictionary keyed by one-based page number. Supply up to 8 pages, 4096 words and 65,536 characters in total, with at most 256 characters per word. Assign a new dictionary to update the words or `{}` to remove them.
+- **ocr_text_layers**: a dictionary keyed by one-based page number. Supply up to 8 pages, 4096 words and 65,536 characters in total, with at most 256 characters per word. Assign a new dictionary to update the words or `{}` to remove them. When replacing a document, set `viewer.object` first, then read `viewer.document_generation` and assign the new layers separately, or supply them in an `ocr_request` callback. Setting both in one `param.update` call clears the layers.
 - **page**: an integer starting at 1. Replacing the document keeps the page number, clamped to the last page. Use `viewer.param.update(object=data, page=1)` to start at the beginning.
 - **zoom**: a factor from 0.25 to 4, relative to the fitted width. The default is 1. The viewer limits the rendered page to 8192 CSS pixels per side.
 - **rotation**: `0` (default), `90`, `180` or `270` degrees clockwise from the page's original orientation.

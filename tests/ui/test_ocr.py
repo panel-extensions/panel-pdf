@@ -28,14 +28,19 @@ def layers(page=1, generation=0, words=WORDS):
 @pytest.mark.parametrize(
     "invalid",
     [
+        [],
         layers(0),
         layers(True),
         layers(generation=-1),
         layers(generation=False),
         {i: layers()[1] for i in range(1, 10)},
         {1: {"words": WORDS}},
-        layers(words=[SOUTH] * 4097),
-        layers(words=[dict(SOUTH, text="X" * 256)] * 257),
+        layers(words="not a list"),
+        layers(generation=5, words="not a list"),
+        layers(generation=5, words=[dict(SOUTH, text="")]),
+        {**layers(generation=5), **layers(2, words=[{}])},
+        {**layers(words=[SOUTH] * 4096), **layers(2)},
+        {**layers(words=[dict(SOUTH, text="X" * 256)] * 256), **layers(2)},
     ],
 )
 def test_invalid_layers(invalid):
@@ -48,7 +53,12 @@ def test_invalid_layers(invalid):
     [
         dict(text=""),
         dict(text="x" * 257),
+        dict(text="   "),
         dict(text="a\0b"),
+        dict(text="a\x01b"),
+        dict(text="a\nb"),
+        dict(text="a\rb"),
+        dict(text="a\x7fb"),
         dict(text=123),
         dict(text="\ud800"),
         dict(quad=[0, 0, 1, 0, 1, 1, 0, 1]),
@@ -56,6 +66,7 @@ def test_invalid_layers(invalid):
         dict(quad=[float("inf"), *SOUTH["quad"][1:]]),
         dict(quad=[1, 2, 3, 4]),
         dict(confidence=True),
+        dict(confidence=-0.1),
         dict(confidence=float("nan")),
         dict(confidence=1.1),
         dict(html="unrecognized"),
@@ -66,6 +77,38 @@ def test_invalid_word_does_not_replace_layer(change):
     with pytest.raises(ValueError):
         viewer.ocr_text_layers = layers(words=[dict(SOUTH, **change)])
     assert viewer.ocr_text_layers == layers()
+
+
+def test_document_generation_is_read_only():
+    viewer = PDFViewer()
+    with pytest.raises(TypeError, match="document_generation"):
+        viewer.document_generation = 1
+
+
+def test_serialize_pending_layers():
+    viewer = PDFViewer(ocr_text_layers=layers())
+    pending = layers(2, words=[])
+    props = viewer._process_param_change({"ocr_text_layers": pending})
+    assert props["ocr_text_layers"] == {"2": pending[2]}
+
+
+@pytest.mark.parametrize("name", ["ocr_request", "text_select"])
+@pytest.mark.parametrize("generation", [False, 0.0])
+def test_ignore_non_integer_generation(name, generation):
+    viewer = PDFViewer()
+    callbacks = []
+    viewer.on_event(name, callbacks.append)
+    viewer._process_event(DOMEvent(None, name, {"detail": {"page": 1, "generation": generation}}))
+    assert not callbacks
+
+
+@pytest.mark.parametrize("page_number", [None, True, 1.0, 0, -1])
+def test_ignore_invalid_request_page(page_number):
+    viewer = PDFViewer()
+    callbacks = []
+    viewer.on_event("ocr_request", callbacks.append)
+    viewer._process_event(DOMEvent(None, "ocr_request", {"detail": {"page": page_number, "generation": 0}}))
+    assert not callbacks
 
 
 def test_old_replies_and_events_do_not_reach_replacement():
@@ -83,6 +126,8 @@ def test_old_replies_and_events_do_not_reach_replacement():
     current = layers(generation=2, words=[BASIN])
     viewer.ocr_text_layers = current
     viewer.ocr_text_layers = layers()
+    assert viewer.ocr_text_layers == current
+    viewer.ocr_text_layers = {**layers(1, generation=2), **layers(2)}
     assert viewer.ocr_text_layers == current
     for name in ("ocr_request", "text_select"):
         viewer._process_event(DOMEvent(None, name, {"detail": {"page": 1, "generation": 0}}))
@@ -212,6 +257,50 @@ def test_select_rotated_scan_and_click_highlight(offline, survey, output_path):
         polygon = reader.get_by_role("button", name="selection").locator("polygon").first
         assert polygon.bounding_box() == pytest.approx(box, abs=2)
     assert requests == [{"page": 1, "generation": 0}]
+
+
+def test_empty_layer_suppresses_request(offline, survey):
+    page = offline
+    viewer = PDFViewer(object=survey, ocr_text_layers=layers(words=[]))
+    requests = []
+    viewer.on_event("ocr_request", lambda event: requests.append(event.data["detail"]))
+    serve_component(page, viewer)
+    expect(page.locator(".textLayer")).to_have_text("")
+    page.get_by_role("button", name="Next page").click()
+    expect(page.locator(".textLayer")).to_have_text("Native text")
+    page.get_by_role("button", name="Next page").click()
+    wait_until(lambda: any(request["page"] == 3 for request in requests), page)
+    assert requests == [{"page": 3, "generation": 0}]
+
+
+def test_unmeasurable_words_are_skipped(offline, survey):
+    page = offline
+    words = [SOUTH, dict(SOUTH, text="\u200b")]
+    for size in (1e-150, 1e154):
+        words.append(dict(SOUTH, quad=(0, size, size, size, size, 0, 0, 0)))
+    viewer = PDFViewer(object=survey, width=900, ocr_text_layers=layers(words=[*words, BASIN]))
+    serve_component(page, viewer)
+    layer = page.locator(".pdf-ocr")
+    expect(layer).to_be_visible()
+    assert layer.locator("span").all_text_contents() == ["South", "basin"]
+    assert layer.text_content() == "South basin"
+
+
+def test_words_align_with_highlight_in_scaled_viewer(offline, survey):
+    page = offline
+    site = Highlight("site", 1, quads=[SOUTH["quad"]])
+    viewer = PDFViewer(
+        object=survey,
+        width=700,
+        ocr_text_layers=layers(),
+        highlights=[site],
+        styles={"transform": "scale(0.6, 0.8)", "transform-origin": "top left"},
+    )
+    serve_component(page, viewer)
+    word = page.get_by_text("South", exact=True)
+    expect(word).to_be_visible()
+    polygon = page.get_by_role("button", name="site").locator("polygon")
+    assert word.bounding_box() == pytest.approx(polygon.bounding_box(), abs=1)
 
 
 def test_recycle_and_ignore_native_text(offline, survey):

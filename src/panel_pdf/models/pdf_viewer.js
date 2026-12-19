@@ -181,17 +181,20 @@ function selectionDetail(paper, viewport, number) {
 // Project a unit square onto the four corners, then scale the input by the
 // measured word size. For rectangular scans the perspective terms g and h vanish.
 function wordTransform(viewport, quad, width, height) {
+  if (width <= 0 || height <= 0) return null
   const point = i => viewport.convertToViewportPoint(quad[i], quad[i + 1])
   const [x, y] = point(0), [r, t] = point(2), [u, v] = point(4), [l, b] = point(6)
   const dx = x - r + u - l, dy = y - t + v - b
   const det = (r - u) * (b - v) - (l - u) * (t - v)
+  if (!det || !Number.isFinite(det)) return null
   const g = (dx * (b - v) - dy * (l - u)) / det
   const h = (dy * (r - u) - dx * (t - v)) / det
-  return 'matrix3d(' + [
+  const matrix = [
     (r - x + g * r) / width, (t - y + g * t) / width, 0, g / width,
     (l - x + h * l) / height, (b - y + h * b) / height, 0, h / height,
     0, 0, 1, 0, x, y, 0, 1,
-  ].join(',') + ')'
+  ]
+  return matrix.every(Number.isFinite) ? 'matrix3d(' + matrix.join(',') + ')' : null
 }
 
 function ocrLayer(div, viewport, words) {
@@ -199,13 +202,16 @@ function ocrLayer(div, viewport, words) {
   // the rotation. Keep its selection and copy handlers and end-of-page marker.
   div.removeAttribute('data-main-rotation')
   div.style.width = div.style.height = '100%'
+  // Client rectangles include ancestor scaling, but the matrix uses local page pixels.
+  const bounds = div.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return
+  const sx = bounds.width / viewport.width, sy = bounds.height / viewport.height
   const container = document.createElement('div')
   container.className = 'pdf-ocr'
   const spans = []
   for (const { text } of words) {
     const span = document.createElement('span')
     span.textContent = text
-    if (spans.length) container.append(' ')
     container.append(span)
     spans.push(span)
   }
@@ -213,9 +219,13 @@ function ocrLayer(div, viewport, words) {
   // Batch layout reads before applying transforms to avoid reflow per word.
   const transforms = spans.map((span, i) => {
     const { width, height } = span.getBoundingClientRect()
-    return wordTransform(viewport, words[i].quad, width, height)
+    return wordTransform(viewport, words[i].quad, width / sx, height / sy)
   })
-  spans.forEach((span, i) => { span.style.transform = transforms[i] })
+  spans.forEach((span, i) => {
+    if (transforms[i] === null) return span.remove()
+    if (span.previousSibling) span.before(' ')
+    span.style.transform = transforms[i]
+  })
 }
 
 function highlightLayer(model, reader, paper, viewport, number, generation, signal) {
@@ -563,10 +573,12 @@ export function render({ model, el, view }) {
       updateOCR = () => {
         text.div.querySelector('.pdf-ocr')?.remove()
         const layer = model.ocr_text_layers[number]
-        if (layer?.generation === generation) ocrLayer(text.div, viewport, layer.words)
+        if (layer?.generation !== generation) return false
+        if (layer.words.length) ocrLayer(text.div, viewport, layer.words)
+        return true
       }
-      updateOCR()
-      if (!standalone && doc.requested !== number && !text.div.querySelector('.pdf-ocr')) {
+      const supplied = updateOCR()
+      if (!standalone && doc.requested !== number && !supplied) {
         doc.requested = number
         model.send_event('ocr_request', new CustomEvent('ocr_request', { detail: { page: number, generation } }))
       }
