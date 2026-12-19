@@ -94,6 +94,19 @@
   --highlight-bg-color: rgb(255 212 0 / 35%);
   --highlight-selected-bg-color: rgb(255 141 0 / 55%);
 }
+.pdf-page .textLayer .pdf-ocr {
+  position: absolute;
+  inset: 0;
+  font-size: 0;
+  white-space: pre;
+  transform: none;
+}
+.pdf-page .pdf-ocr span {
+  top: 0;
+  left: 0;
+  font: 100px/normal sans-serif;
+  font-variant-ligatures: none;
+}
 .pdf-highlight-layer {
   position: absolute;
   inset: 0;

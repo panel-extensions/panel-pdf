@@ -178,7 +178,57 @@ function selectionDetail(paper, viewport, number) {
   if (quads.length) return { page: number, text: text.slice(0, 4096).toWellFormed(), quads }
 }
 
-function highlightLayer(model, reader, paper, viewport, number, signal) {
+// Project a unit square onto the four corners, then scale the input by the
+// measured word size. For rectangular scans the perspective terms g and h vanish.
+function wordTransform(viewport, quad, width, height) {
+  if (width <= 0 || height <= 0) return null
+  const point = i => viewport.convertToViewportPoint(quad[i], quad[i + 1])
+  const [x, y] = point(0), [r, t] = point(2), [u, v] = point(4), [l, b] = point(6)
+  const dx = x - r + u - l, dy = y - t + v - b
+  const det = (r - u) * (b - v) - (l - u) * (t - v)
+  if (!det || !Number.isFinite(det)) return null
+  const g = (dx * (b - v) - dy * (l - u)) / det
+  const h = (dy * (r - u) - dx * (t - v)) / det
+  const matrix = [
+    (r - x + g * r) / width, (t - y + g * t) / width, 0, g / width,
+    (l - x + h * l) / height, (b - y + h * b) / height, 0, h / height,
+    0, 0, 1, 0, x, y, 0, 1,
+  ]
+  return matrix.every(Number.isFinite) ? 'matrix3d(' + matrix.join(',') + ')' : null
+}
+
+function ocrLayer(div, viewport, words) {
+  // PDF.js rotates native text as a group. Our coordinates already include
+  // the rotation. Keep its selection and copy handlers and end-of-page marker.
+  div.removeAttribute('data-main-rotation')
+  div.style.width = div.style.height = '100%'
+  // Client rectangles include ancestor scaling, but the matrix uses local page pixels.
+  const bounds = div.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return
+  const sx = bounds.width / viewport.width, sy = bounds.height / viewport.height
+  const container = document.createElement('div')
+  container.className = 'pdf-ocr'
+  const spans = []
+  for (const { text } of words) {
+    const span = document.createElement('span')
+    span.textContent = text
+    container.append(span)
+    spans.push(span)
+  }
+  div.prepend(container)
+  // Batch layout reads before applying transforms to avoid reflow per word.
+  const transforms = spans.map((span, i) => {
+    const { width, height } = span.getBoundingClientRect()
+    return wordTransform(viewport, words[i].quad, width / sx, height / sy)
+  })
+  spans.forEach((span, i) => {
+    if (transforms[i] === null) return span.remove()
+    if (span.previousSibling) span.before(' ')
+    span.style.transform = transforms[i]
+  })
+}
+
+function highlightLayer(model, reader, paper, viewport, number, generation, signal) {
   const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag)
   const layer = svg('svg')
   layer.classList.add('pdf-highlight-layer')
@@ -289,7 +339,7 @@ function highlightLayer(model, reader, paper, viewport, number, signal) {
   }
   function selected() {
     const detail = selectionDetail(paper, viewport, number)
-    if (detail) send('text_select', detail)
+    if (detail) send('text_select', { ...detail, generation })
   }
   reader.addEventListener('keyup', event => {
     if (event.shiftKey && event.key.startsWith('Arrow')) selected()
@@ -375,7 +425,7 @@ export function render({ model, el, view }) {
   if (dark) reader.style.colorScheme = 'dark'
   else syncTheme()
   el.querySelector('small').hidden = !standalone
-  let current, drawing, overlay, width, visible = false, needsOpen = true
+  let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true
   const thumbnails = new Map()
 
   function resetThumbnails() {
@@ -387,7 +437,7 @@ export function render({ model, el, view }) {
 
   function close() {
     drawing?.abort()
-    overlay = null
+    overlay = updateOCR = null
     resetThumbnails()
     pages.replaceChildren()
     matches.textContent = ''
@@ -471,7 +521,7 @@ export function render({ model, el, view }) {
 
   async function draw() {
     drawing?.abort()
-    overlay = null
+    overlay = updateOCR = null
     const doc = current
     if (!doc?.pdf) return
     const count = doc.pdf.numPages
@@ -488,6 +538,7 @@ export function render({ model, el, view }) {
     label.textContent = `Page ${number} of ${count}`
     selectThumbnail()
     pages.replaceChildren()
+    if (doc.requested !== number || !width || !visible) doc.requested = null
     if (!width || !visible) return
     drawing = new AbortController()
     const { signal } = drawing
@@ -515,7 +566,22 @@ export function render({ model, el, view }) {
       pages.scrollTo(0, 0)
       doc.bus.dispatch('updatetextlayermatches', { pageIndex: number - 1 })
       doc.bus.dispatch('textlayerrendered', { pageNumber: number, source: { textLayer: text } })
-      if (!signal.aborted) overlay = highlightLayer(model, reader, paper, viewport, number, signal)
+      if (signal.aborted) return
+      const { generation } = doc
+      overlay = highlightLayer(model, reader, paper, viewport, number, generation, signal)
+      if (text.div.textContent.trim()) return
+      updateOCR = () => {
+        text.div.querySelector('.pdf-ocr')?.remove()
+        const layer = model.ocr_text_layers[number]
+        if (layer?.generation !== generation) return false
+        if (layer.words.length) ocrLayer(text.div, viewport, layer.words)
+        return true
+      }
+      const supplied = updateOCR()
+      if (!standalone && doc.requested !== number && !supplied) {
+        doc.requested = number
+        model.send_event('ocr_request', new CustomEvent('ocr_request', { detail: { page: number, generation } }))
+      }
     } catch (error) {
       if (!signal.aborted) {
         console.error('PDF page rendering failed', error)
@@ -563,7 +629,7 @@ export function render({ model, el, view }) {
     label.textContent = source == null ? 'No PDF' : 'Loading PDF…'
     needsOpen = source != null && !visible
     if (source == null || needsOpen) return
-    const doc = current = { controller: new AbortController() }
+    const doc = current = { controller: new AbortController(), generation: model.document_generation }
     const { signal } = doc.controller
     try {
       const input = await readPDF(source, signal, () => fail(doc))
@@ -648,6 +714,7 @@ export function render({ model, el, view }) {
     event.preventDefault()
     event.stopPropagation()
   }
+  model.on('ocr_text_layers', () => updateOCR?.())
   model.on('highlights', () => overlay?.paint())
   model.on('active_highlight', () => {
     // The matching regions may arrive later in the same update.
