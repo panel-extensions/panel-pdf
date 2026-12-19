@@ -39,9 +39,10 @@ async function readPDF(source, signal, failed) {
   // PDF.js can coalesce adjacent missing chunks into a single request.
   range.requestDataRange = async (begin, end) => {
     try {
-      const data = new Uint8Array(end - begin)
-      for (let offset = begin; offset < end; offset += chunkSize) {
-        data.set(await request(offset, Math.min(end, offset + chunkSize)), offset - begin)
+      const stop = Math.min(end, length)
+      const data = new Uint8Array(stop - begin)
+      for (let offset = begin; offset < stop; offset += chunkSize) {
+        data.set(await request(offset, Math.min(stop, offset + chunkSize)), offset - begin)
       }
       if (!signal.aborted) range.onDataRange(begin, data)
     } catch {
@@ -59,7 +60,11 @@ function resources(doc, files) {
       useWorkerFetch: false,
       BinaryDataFactory: class {
         async fetch({ filename }) {
-          return new Uint8Array(files[filename].slice(0))
+          const data = Object.hasOwn(files, filename) ? files[filename] : null
+          if (!(data instanceof ArrayBuffer || data instanceof Uint8Array)) {
+            throw new Error(`Missing PDF asset: ${filename}`)
+          }
+          return new Uint8Array(data.slice(0))
         }
       },
     }
@@ -103,7 +108,7 @@ function highlighter({ bus, find }, pageIndex, signal) {
       if (cursor) span.append(str.slice(cursor))
       offset = end
     }
-    if (selected) {
+    if (selected?.isConnected) {
       // PDF.js normally scrolls the entire notebook to the top of each match.
       const element = {
         scrollIntoView: () => selected.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' }),
@@ -122,9 +127,10 @@ function highlighter({ bus, find }, pageIndex, signal) {
   }
 }
 
-function addLinks(paper, annotations, viewport, doc) {
+function addLinks(paper, annotations, viewport, doc, fail) {
   for (const { annotationType, dest, rect } of annotations) {
     if (annotationType !== AnnotationType.LINK || !dest) continue
+    if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite)) continue
     const [x, y] = viewport.convertToViewportPoint(rect[0], rect[1])
     const [x2, y2] = viewport.convertToViewportPoint(rect[2], rect[3])
     const link = document.createElement('button')
@@ -135,7 +141,7 @@ function addLinks(paper, annotations, viewport, doc) {
       left: `${Math.min(x, x2)}px`, top: `${Math.min(y, y2)}px`,
       width: `${Math.abs(x2 - x)}px`, height: `${Math.abs(y2 - y)}px`,
     })
-    link.onclick = () => doc.links.goToDestination(dest)
+    link.onclick = () => { void doc.links.goToDestination(dest).catch(() => fail(doc)) }
     paper.append(link)
   }
 }
@@ -155,27 +161,27 @@ function renderCanvas(page, viewport, signal) {
   return task.promise.then(() => canvas)
 }
 
-export function render({ model, el }) {
+export function render({ model, el, view }) {
   el.innerHTML = `
     <section class="pdf-reader" aria-label="PDF viewer" tabindex="0">
       <nav aria-label="PDF pages">
-        <button type="button" aria-label="Thumbnails" aria-expanded="false">▤</button>
+        <button type="button" disabled aria-label="Thumbnails" aria-expanded="false">▤</button>
         <div>
-          <button type="button" aria-label="Previous page">‹</button>
+          <button type="button" disabled aria-label="Previous page">‹</button>
           <output>Loading PDF…</output>
-          <button type="button" aria-label="Next page">›</button>
+          <button type="button" disabled aria-label="Next page">›</button>
         </div>
         <div>
-          <button type="button" aria-label="Zoom out">−</button>
-          <button type="button" aria-label="Fit width" class="pdf-zoom"></button>
-          <button type="button" aria-label="Zoom in">+</button>
-          <button type="button" aria-label="Rotate clockwise">↻</button>
+          <button type="button" disabled aria-label="Zoom out">−</button>
+          <button type="button" disabled aria-label="Fit width" class="pdf-zoom"></button>
+          <button type="button" disabled aria-label="Zoom in">+</button>
+          <button type="button" disabled aria-label="Rotate clockwise">↻</button>
         </div>
         <div class="pdf-find">
           <input type="search" aria-label="Find in PDF" placeholder="Find in PDF">
           <output></output>
-          <button type="button" aria-label="Previous match">↑</button>
-          <button type="button" aria-label="Next match">↓</button>
+          <button type="button" disabled aria-label="Previous match">↑</button>
+          <button type="button" disabled aria-label="Next match">↓</button>
         </div>
         <small hidden>Browser only</small>
       </nav>
@@ -191,9 +197,32 @@ export function render({ model, el }) {
   const pages = el.querySelector('.pdf-pages')
   const rail = el.querySelector('aside')
   const { files, dark, static: standalone } = model.esm_constants
+  // Panel UI switches the enclosing component's theme without changing the document.
+  let parent = view.parent
+  while (parent && (!parent.model_proxy || parent.model.data?.dark_theme == null)) parent = parent.parent
+  function syncTheme() {
+    const { vscodeThemeKind, jpThemeLight } = document.body.dataset
+    const { theme } = document.documentElement.dataset
+    if (vscodeThemeKind) {
+      reader.style.colorScheme = ['vscode-dark', 'vscode-high-contrast'].includes(vscodeThemeKind) ? 'dark' : 'light'
+    } else if (jpThemeLight != null) {
+      reader.style.colorScheme = jpThemeLight === 'false' ? 'dark' : 'light'
+    } else if (theme === 'light' || theme === 'dark') {
+      reader.style.colorScheme = theme
+    } else if (parent) {
+      reader.style.colorScheme = parent.model.data.dark_theme ? 'dark' : 'light'
+    } else {
+      reader.style.colorScheme = dark ? 'dark' : ''
+    }
+  }
+  const themeObserver = new MutationObserver(syncTheme)
+  themeObserver.observe(document.body, { attributeFilter: ['data-jp-theme-light', 'data-vscode-theme-kind'] })
+  themeObserver.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+  parent?.model_proxy.on('dark_theme', syncTheme)
   if (dark) reader.style.colorScheme = 'dark'
+  else syncTheme()
   el.querySelector('small').hidden = !standalone
-  let current, drawing, width, visible = false
+  let current, drawing, width, visible = false, needsOpen = true
   const thumbnails = new Map()
 
   function resetThumbnails() {
@@ -326,7 +355,7 @@ export function render({ model, el }) {
       ])
       if (signal.aborted) return
       paper.append(canvas, text.div)
-      addLinks(paper, annotations, viewport, doc)
+      addLinks(paper, annotations, viewport, doc, fail)
       pages.append(paper)
       pages.scrollTo(0, 0)
       doc.bus.dispatch('updatetextlayermatches', { pageIndex: number - 1 })
@@ -376,7 +405,8 @@ export function render({ model, el }) {
     close()
     const source = model.object
     label.textContent = source == null ? 'No PDF' : 'Loading PDF…'
-    if (source == null || !visible) return
+    needsOpen = source != null && !visible
+    if (source == null || needsOpen) return
     const doc = current = { controller: new AbortController() }
     const { signal } = doc.controller
     try {
@@ -416,7 +446,7 @@ export function render({ model, el }) {
   function updateVisibility() {
     if (visible === (intersecting && !document.hidden)) return
     visible = intersecting && !document.hidden
-    if (visible && !current) open()
+    if (visible && needsOpen) open()
     else {
       draw()
       showThumbnails()
@@ -433,8 +463,8 @@ export function render({ model, el }) {
     toggle.ariaExpanded = String(!rail.hidden)
     showThumbnails()
   }
-  previous.onclick = () => model.page--
-  next.onclick = () => model.page++
+  previous.onclick = () => { if (current?.pdf && model.page > 1) model.page-- }
+  next.onclick = () => { if (current?.pdf && model.page < current.pdf.numPages) model.page++ }
   minus.onclick = () => model.zoom = Math.max(0.25, model.zoom - 0.25)
   plus.onclick = () => model.zoom = Math.min(4, model.zoom + 0.25)
   zoom.onclick = () => model.zoom = 1
@@ -447,14 +477,14 @@ export function render({ model, el }) {
     const { key, ctrlKey, metaKey, altKey, shiftKey, target } = event
     if (altKey) return
     if (ctrlKey || metaKey) {
-      if (key !== 'f') return
+      if (shiftKey || key.toLowerCase() !== 'f') return
       query.select()
     } else if (target === query) {
       if (key !== 'Enter') return
       search(true, shiftKey)
     } else {
       const button = { ArrowRight: next, PageDown: next, ArrowLeft: previous, PageUp: previous,
-        '+': plus, '=': plus, '-': minus, '0': zoom, r: rotate }[key]
+        '+': plus, '=': plus, '-': minus, '0': zoom, r: rotate, R: rotate }[key]
       if (!button) return
       button.click()
     }
@@ -469,6 +499,8 @@ export function render({ model, el }) {
   model.on('remove', () => {
     observer.disconnect()
     visibility.disconnect()
+    themeObserver.disconnect()
+    parent?.model_proxy.off('dark_theme', syncTheme)
     document.removeEventListener('visibilitychange', updateVisibility)
     close()
   })

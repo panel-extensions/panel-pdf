@@ -5,6 +5,7 @@
   --accent: light-dark(#164c95, #9bcbff);
   --hover: light-dark(#e3effe, #34455d);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
@@ -16,10 +17,6 @@
   font: 14px system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }
-:host-context([data-theme="dark"]) .pdf-reader,
-:host-context([data-jp-theme-light="false"]) .pdf-reader { color-scheme: dark; }
-:host-context([data-theme="light"]) .pdf-reader,
-:host-context([data-jp-theme-light="true"]) .pdf-reader { color-scheme: light; }
 .pdf-reader nav, .pdf-reader nav > div, .pdf-body { display: flex; }
 .pdf-reader nav {
   align-items: center;

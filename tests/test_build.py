@@ -1,5 +1,6 @@
 import json
 from importlib.metadata import distribution
+from io import BytesIO
 from pathlib import Path
 
 import panel as pn
@@ -65,11 +66,35 @@ def test_source_and_page_validation():
     assert viewer.page == 1
     for url in ("sample.pdf", "/sample.pdf", "http://localhost/sample.pdf", "HTTPS://example.org/a.pdf"):
         viewer.object = url
-    for invalid in [b"a" * 8_388_609, 1, "", Path("sample.pdf")]:
+    for invalid in [b"a" * 8_388_609, 1, ""]:
         with pytest.raises(ValueError):
             viewer.object = invalid
     with pytest.raises(ValueError):
         viewer.page = 0
+
+
+def test_local_inputs_are_capped_snapshots(tmp_path):
+    path = tmp_path / "test.pdf"
+    with pytest.raises(ValueError, match="regular PDF file"):
+        PDFViewer(object=path)
+    path.write_bytes(b"first")
+    viewer = PDFViewer(object=path)
+    path.unlink()
+    assert viewer.object == b"first"
+    stream = BytesIO(b"second")
+    stream.seek(3)
+    viewer.object = stream
+    assert stream.tell() == 3
+    stream.close()
+    assert viewer.object == b"second"
+    path.write_bytes(b"x" * (8 * 1024**2 + 1))
+    for value in (path, BytesIO(path.read_bytes())):
+        with pytest.raises(ValueError, match="8 MiB"):
+            viewer.object = value
+    with pytest.raises(ValueError):
+        viewer.zoom = 0
+    with pytest.raises(ValueError):
+        viewer.rotation = 45
 
 
 @pytest.mark.parametrize("url", ["file:///report.pdf", "javascript:void(0)", " data:application/pdf,abc"])

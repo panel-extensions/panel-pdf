@@ -25,7 +25,7 @@ def _inline_assets():
             files[path.relative_to(_DIST).as_posix()] = path.read_text(encoding="utf-8")
         else:
             files[path.name] = path.read_bytes()
-    return files
+    return files, (_DIST / "viewer.css").read_text(encoding="utf-8")
 
 
 class _PDFSource(param.Parameter):
@@ -111,7 +111,6 @@ class PDFViewer(JSComponent):
         # Panel resolves both prefixed server and notebook extension URLs. Without
         # an endpoint, the inline module has no sibling URLs to resolve against.
         if model.bundle != "url":
-            model.css_bundle = (_DIST / "viewer.css").read_text(encoding="utf-8")
-            constants["files"] = _inline_assets()
+            constants["files"], model.css_bundle = _inline_assets()
         model.data.esm_constants = constants
         return model

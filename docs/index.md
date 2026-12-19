@@ -22,11 +22,11 @@ Run the script with Python. Use the arrow buttons to turn the page, or click **B
 
 The browser requests the first 64 KiB, then asks for the ranges PDF.js needs. Serve uncompressed bytes with `206 Partial Content` and an accurate `Content-Range`. A server that ignores the first range and returns `200 OK` sends the entire file. In the 48-page test survey, first paint transferred 180 kB out of 3.52 MB. The amount depends on how the PDF stores its pages, fonts and images. Searching all pages can read the entire document.
 
-Use a stable URL per document version. Python never fetches a URL. The browser sends same-origin credentials and rejects cross-origin URLs and redirects. For private documents, check access on **each** request. A failed range clears the page and thumbnails, but access changes cannot recall bytes already delivered. Clear `viewer.object` when the app learns that access has ended.
+Use a stable URL per document version. Python never fetches a URL. The browser sends same-origin credentials and rejects cross-origin URLs and redirects. For private documents, check access on **each** request. If a range request fails or the server changes the document's strong ETag, the viewer clears the page and thumbnails. Switching tabs or scrolling back to the viewer won't retry the request. Access changes cannot recall bytes already delivered. Clear `viewer.object` when the app learns that access has ended.
 
 ## Find text and turn pages
 
-Open **Thumbnails** to browse the pages. The viewer draws only the thumbnails in view and stops drawing when hidden. The controls follow the dark theme or browser color preference. Paper stays white.
+Open **Thumbnails** to browse the pages. The viewer draws only the thumbnails in view and stops drawing when hidden. The controls follow the Panel or notebook theme, falling back to the browser's color preference. Paper stays white.
 
 ![Page 25 of the survey in dark mode with thumbnails and the search match Lagoon](images/dark-search.png)
 
@@ -51,7 +51,7 @@ Select text to copy it. An image-only scan has no text to search or select.
 - **rotation**: `0` (default), `90`, `180` or `270` degrees clockwise from the page's original orientation.
 - **search_query**: text to find throughout the PDF. Set it to `""` to clear highlights.
 
-On a live server or kernel, navigation and search update these parameters in Python. Setting them in Python updates the controls. Each viewer keeps its own state. The default height is 600 pixels. Use `sizing_mode="stretch_both"` to let the viewer resize with its container.
+On a live server or kernel, navigation and search update these parameters in Python. Setting them in Python updates the controls. Each viewer keeps its own state and defaults to a height of 600 pixels. Use `sizing_mode="stretch_both"` to let the viewer resize with its container.
 
 ![Two independent viewers showing different pages of the same survey](images/two-viewers.png)
 

@@ -73,11 +73,13 @@ def long_pdf():
 
 def serve_ranges(page, data, *, status=206):
     transfers = []
+    etag = '"survey-v1"'
 
     class Report(RequestHandler):
         def get(self):
             start, end = map(int, self.request.headers["Range"].removeprefix("bytes=").split("-"))
             chunk = data[start : end + 1]
+            self.set_header("ETag", etag)
             self.set_status(status)
             if status == 206:
                 self.set_header("Content-Range", f"bytes {start}-{start + len(chunk) - 1}/{len(data)}")
@@ -92,11 +94,11 @@ def serve_ranges(page, data, *, status=206):
     viewer = PDFViewer(object="/lab/report.pdf", width=820, height=680)
     serve_component(page, viewer, prefix="/lab", suffix="/lab/", extra_patterns=[(r"/report\.pdf", Report)])
 
-    def revoke(code):
-        nonlocal status
-        status = code
+    def change_response(code, tag=etag):
+        nonlocal status, etag
+        status, etag = code, tag
 
-    return transfers, revoke
+    return transfers, change_response
 
 
 def test_partial_load_and_internal_destination(page, long_pdf):
@@ -113,15 +115,28 @@ def test_partial_load_and_internal_destination(page, long_pdf):
     assert max(size for _, size in transfers) <= 65536
 
 
-@pytest.mark.parametrize("code", [403, 416])
-def test_access_lost_during_navigation(page, long_pdf, code):
-    _, revoke = serve_ranges(page, long_pdf)
+@pytest.mark.parametrize("code", [403, 416, 206, 200])
+def test_unavailable_or_replaced_document(page, long_pdf, code):
+    """Reject both a changed ETag on a range and a full response to an If-Range mismatch."""
+    transfers, change_response = serve_ranges(page, long_pdf)
     expect(page.locator(".textLayer")).to_contain_text("SITE 01")
-    revoke(code)
-    page.get_by_role("button", name="Go to document destination").click()
+    change_response(code, '"survey-v2"')
+    with page.expect_request("**/report.pdf") as request:
+        page.get_by_role("button", name="Go to document destination").click()
+    assert request.value.headers["if-range"] == '"survey-v1"'
     expect(page.get_by_text("Could not open PDF")).to_be_visible()
     expect(page.locator(".pdf-reader canvas, .textLayer")).to_have_count(0)
     wait_until(lambda: not page.workers, page)
+    requests = len(transfers)
+    change_response(206)
+    page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+        delete document.hidden
+        document.dispatchEvent(new Event('visibilitychange'))
+    }""")
+    expect(page.get_by_text("Could not open PDF")).to_be_visible()
+    assert len(transfers) == requests
 
 
 def test_full_response_fallback(page):
@@ -166,6 +181,60 @@ def test_dark_search_and_lazy_thumbnails(page, long_pdf, output_path):
     expect(reader.locator(".highlight")).to_have_count(0)
 
 
+def test_dark_config_and_host_theme_changes(page):
+    """A live host theme can override the initial Panel theme, independent of OS preference."""
+    page.emulate_media(color_scheme="light")
+    with pn.config.set(theme="dark"):
+        serve_component(page, PDFViewer(object=survey(), width=480))
+    nav = page.locator(".pdf-reader nav")
+    expect(nav).to_have_css("background-color", "rgb(32, 42, 57)")
+    page.evaluate("document.documentElement.dataset.theme = 'light'")
+    expect(nav).to_have_css("background-color", "rgb(255, 255, 255)")
+    page.evaluate("document.body.dataset.jpThemeLight = 'false'")
+    expect(nav).to_have_css("background-color", "rgb(32, 42, 57)")
+    page.evaluate("document.body.dataset.vscodeThemeKind = 'vscode-light'")
+    expect(nav).to_have_css("background-color", "rgb(255, 255, 255)")
+
+
+@pytest.mark.parametrize("in_page", [True, False])
+def test_theme_toggle(page, in_page):
+    viewer = PDFViewer(object=survey(), width=480)
+    if in_page:
+        app = pn.ui.Page(main=[viewer], dark_theme=False, theme_toggle=True)
+    else:
+        app = pn.ui.Column(pn.ui.ThemeToggle(value=False), viewer)
+    serve_component(page, app)
+    nav = page.locator(".pdf-reader nav")
+    expect(nav).to_have_css("background-color", "rgb(255, 255, 255)")
+    page.get_by_role("button", name="Toggle theme").click()
+    expect(nav).to_have_css("background-color", "rgb(32, 42, 57)")
+    expect(page.locator(".pdf-page")).to_have_css("background-color", "rgb(255, 255, 255)")
+
+
+def test_offscreen_navigation_starts_disabled(page):
+    viewer = PDFViewer(object=survey(), width=480, margin=(1500, 0, 0, 0))
+    serve_component(page, viewer)
+    reader = page.locator(".pdf-reader")
+    expect(reader).not_to_be_in_viewport()
+    expect(reader.locator("nav button:enabled")).to_have_count(0)
+    reader.scroll_into_view_if_needed()
+    expect(reader.locator(".textLayer")).to_contain_text("SITE 01")
+    expect(reader.get_by_role("button", name="Previous page")).to_be_disabled()
+    expect(reader.get_by_role("button", name="Next page")).to_be_enabled()
+
+
+def test_search_scrolls_to_match_on_new_page(page):
+    serve_component(page, PDFViewer(object=survey(), width=600, height=240))
+    expect(page.locator(".textLayer")).to_contain_text("SITE 01")
+    query = page.get_by_role("searchbox")
+    query.fill("Sandbar")
+    marker = page.locator(".highlight.selected")
+    expect(marker).to_be_in_viewport()
+    query.press("Enter")
+    expect(page.locator(".textLayer")).to_contain_text("SITE 02")
+    expect(marker).to_be_in_viewport()
+
+
 def test_scoped_shortcuts_and_two_way_sync(page):
     left, right = (PDFViewer(object=survey(), width=480) for _ in range(2))
     change = pn.ui.Button(label="Set from Python")
@@ -174,10 +243,17 @@ def test_scoped_shortcuts_and_two_way_sync(page):
     first = page.locator(".pdf-reader").first
     expect(page.locator(".textLayer")).to_have_count(2)
     first.press("ArrowRight")
+    expect(first.locator(".textLayer")).to_contain_text("SITE 02")
+    width = first.locator(".pdf-pages").evaluate("pages => pages.clientWidth")
     first.press("+")
-    first.press("r")
+    first.press("Shift+R")
     wait_until(lambda: (left.page, left.zoom, left.rotation) == (2, 1.25, 90), page)
-    first.press("Control+f")
+    expect(first.locator(".textLayer")).to_have_attribute("data-main-rotation", "90")
+    # Zoom the paper inside the scrollable viewport, not the grid column itself.
+    assert first.locator(".pdf-page").evaluate("paper => paper.parentElement.clientWidth") == width
+    first.press("Control+Shift+F")
+    expect(first).to_be_focused()
+    first.press("Control+F")
     query = first.get_by_role("searchbox")
     expect(query).to_be_focused()
     query.fill("Lagoon")
@@ -288,8 +364,8 @@ viewer""")
         login = page.locator("input[name=password]").first
         login.fill(details["token"])
         login.press("Enter")
-        page.locator(".jp-Notebook .jp-CodeCell .cm-content").first.click(timeout=15000)
-        page.keyboard.press("Control+Enter")
+        expect(page.get_by_role("button", name="Python 3 (ipykernel) | Idle")).to_be_visible(timeout=30000)
+        page.get_by_role("button", name="Run this cell and advance").click()
         reader = page.locator(".pdf-reader")
         expect(reader.locator(".textLayer")).to_contain_text("SITE 01", timeout=20000)
         expect(reader.get_by_text("Browser only")).to_be_hidden()
@@ -308,25 +384,3 @@ viewer""")
     finally:
         server.terminate()
         server.wait(timeout=15)
-
-
-def test_local_inputs_are_capped_snapshots(tmp_path):
-    path = tmp_path / "test.pdf"
-    path.write_bytes(b"first")
-    viewer = PDFViewer(object=path)
-    path.unlink()
-    assert viewer.object == b"first"
-    stream = BytesIO(b"second")
-    stream.seek(3)
-    viewer.object = stream
-    assert stream.tell() == 3
-    stream.close()
-    assert viewer.object == b"second"
-    path.write_bytes(b"x" * (8 * 1024**2 + 1))
-    for value in (path, BytesIO(path.read_bytes())):
-        with pytest.raises(ValueError, match="8 MiB"):
-            viewer.object = value
-    with pytest.raises(ValueError):
-        viewer.zoom = 0
-    with pytest.raises(ValueError):
-        viewer.rotation = 45
