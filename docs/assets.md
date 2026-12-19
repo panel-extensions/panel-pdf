@@ -1,6 +1,8 @@
 # Third-party assets
 
-The wheel contains a browser bundle and a separate worker built from **pdfjs-dist 6.5.438**. The build takes the text layer and rotation rules from the viewer stylesheet. Panel serves the stylesheet inside each component's shadow root and serves the worker and data files from the same origin. The viewer passes a dedicated worker port to PDF.js, so it never needs a Blob URL or a fallback worker on the main thread.
+The wheel contains a browser bundle and a separate worker built from **pdfjs-dist 6.5.438**. The build takes the text layer and rotation rules from the viewer stylesheet. Panel serves the stylesheet inside each component's shadow root and serves the worker and data files from the same origin. The build wraps the worker as a standalone script so inline notebooks and HTML files can start it from a Blob URL. The viewer revokes this URL when it closes the document.
+
+Inline output includes the asset notices and supplies fonts, CMaps and decoders from memory. PDF.js disables ICC color management without worker fetches. Use a served viewer for color-sensitive documents.
 
 ## Redistribution
 
