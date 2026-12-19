@@ -1,0 +1,11 @@
+.pixi/
+pixi.lock
+node_modules/
+dist/
+site/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+test-results/
+*.egg-info/

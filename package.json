@@ -1,0 +1,8 @@
+{
+  "name": "panel-pdf",
+  "private": true,
+  "dependencies": {
+    "@expo-google-fonts/arimo": "0.4.3",
+    "pdfjs-dist": "6.5.438"
+  }
+}

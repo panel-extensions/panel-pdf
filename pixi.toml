@@ -1,0 +1,50 @@
+[workspace]
+name = "panel-pdf"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "win-64"]
+
+[dependencies]
+python = "3.14.*"
+pip = "*"
+hatchling = ">=1.27"
+hatch-vcs = "*"
+nodejs = "24.*"
+esbuild = "0.28.*"
+python-build = "*"
+
+[tasks]
+postinstall = "pip install --no-build-isolation --no-deps -e ."
+build-wheel = "python -m build --no-isolation"
+
+[feature.build.dependencies]
+twine = "*"
+[feature.build.tasks]
+check-wheel = "twine check --strict dist/*"
+
+[feature.test.dependencies]
+panel = ">=1.9"
+pytest = ">=8"
+pytest-timeout = "*"
+fonttools = "*"
+reportlab = "*"
+[feature.test.pypi-dependencies]
+pytest-playwright = "*"
+[feature.test.tasks]
+test = "pytest --timeout=45"
+test-ui = "pytest --timeout=45 tests/ui"
+
+[feature.docs.dependencies]
+zensical = "*"
+[feature.docs.tasks]
+docs-build = "zensical build"
+
+[feature.lint.dependencies]
+pre-commit = "*"
+[feature.lint.tasks]
+lint = "pre-commit run --all-files"
+
+[environments]
+default = ["test"]
+build = ["build"]
+docs = { features = ["docs"], no-default-feature = true }
+lint = { features = ["lint"], no-default-feature = true }

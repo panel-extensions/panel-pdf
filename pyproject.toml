@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[project]
+name = "panel-pdf"
+dynamic = ["version"]
+description = "An offline PDF.js viewer for Panel"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE.txt"]
+requires-python = ">=3.11"
+authors = [{ name = "Panel PDF contributors" }]
+dependencies = ["panel>=1.9", "param>=2.2"]
+
+[project.urls]
+Source = "https://github.com/panel-extensions/panel-pdf"
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/package*.json", "/hatch_build.py"]
+exclude = ["/src/panel_pdf/dist"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/panel_pdf"]
+artifacts = ["src/panel_pdf/dist/**"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,47 @@
+.pdf-reader {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-sizing: border-box;
+  background: #e9edf2;
+  color: #23344b;
+  font: 14px system-ui, sans-serif;
+}
+.pdf-reader nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: white;
+  border-bottom: 1px solid #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-reader button {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 24px system-ui, sans-serif;
+  cursor: pointer;
+}
+.pdf-reader button:hover:enabled { background: #eff6ff; color: #164c95; }
+.pdf-reader button:disabled { color: #a7b3c4; cursor: default; }
+.pdf-pages {
+  overflow: auto;
+  text-align: center;
+  padding: 12px;
+  scrollbar-gutter: stable both-edges;
+}
+.pdf-page {
+  position: relative;
+  margin: auto;
+  background: white;
+  box-shadow: 0 1px 5px #1c304032;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+.pdf-page canvas { display: block; width: 100%; height: 100%; }
