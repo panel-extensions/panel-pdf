@@ -1,6 +1,6 @@
 from importlib.metadata import version
 
-from .viewer import PDFViewer
+from .viewer import Highlight, PDFViewer
 
 __version__ = version("panel-pdf")
-__all__ = ["PDFViewer"]
+__all__ = ["Highlight", "PDFViewer"]

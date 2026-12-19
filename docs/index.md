@@ -43,13 +43,51 @@ While the viewer has focus:
 
 Select text to copy it. An image-only scan has no text to search or select.
 
+## Highlight a region and read selections
+
+A search for `28.4` finds both readings in the table below. To point to the second one, give `Highlight` a unique ID, a one-based page number and a box `(left, bottom, right, top)`. In the server example above, add this before `pn.serve`:
+
+```python
+from panel_pdf import Highlight
+
+cell = Highlight("south", 8, bbox=(298, 336, 339, 355), label="South basin temperature")
+viewer.highlights = [cell]
+viewer.scroll_to_highlight("south")
+viewer.on_event("highlight_click", lambda event: print(event.data["detail"]["id"]))
+```
+
+![The second 28.4 on page 8 is highlighted](images/second-reading.png)
+
+For a passage spanning several lines, pass `quads` instead of `bbox`. Each quad contains eight numbers: the x and y coordinates of four corners in order around the perimeter. Use the original unrotated PDF coordinates, with x increasing to the right and y increasing upwards. Keep the crop origin and leave `UserUnit` scaling to the viewer. You can set `color` and `opacity` on each region. The accessible name defaults to its ID.
+
+Click a highlight or focus it and press Enter or Space to send `highlight_click`. Moving the pointer over it sends `highlight_hover`. Both report `id` and `page` without changing the active highlight. You can still drag across the text to select and copy it.
+
+![Text selected across two highlighted lines on a rotated page](images/rotated-selection.png)
+
+A `text_select` callback receives the page, selected text and quads in the same PDF coordinates. For example, to mark the latest selection:
+
+```python
+def mark_selection(event):
+    detail = event.data["detail"]
+    print(detail["text"])
+    viewer.highlights = [cell, Highlight("selection", detail["page"], quads=detail["quads"])]
+
+viewer.on_event("text_select", mark_selection)
+```
+
+The viewer sends at most 4096 UTF-16 code units of text and 256 quads. Treat browser events as user input, not verified document contents.
+
 ## PDFViewer parameters
 
 - **object**: a relative or absolute HTTP(S) URL on the app's origin, `bytes`, `pathlib.Path`, `io.BytesIO`, or `None` to clear the viewer. Pass a `Path` only for a trusted local file. The viewer snapshots local inputs as bytes on assignment, up to 8 MiB, without moving the stream position. A string is always a URL.
 - **page**: an integer starting at 1. Replacing the document keeps the page number, clamped to the last page. Use `viewer.param.update(object=data, page=1)` to start at the beginning.
 - **zoom**: a factor from 0.25 to 4, relative to the fitted width. The default is 1. The viewer limits the rendered page to 8192 CSS pixels per side.
 - **rotation**: `0` (default), `90`, `180` or `270` degrees clockwise from the page's original orientation.
-- **search_query**: text to find throughout the PDF. Set it to `""` to clear highlights.
+- **search_query**: text to find throughout the PDF. Set it to `""` to clear search matches.
+- **highlights**: a list of `Highlight` regions. Assign a new list to update the overlay.
+- **active_highlight**: the ID of a region to emphasize and center, or `None` to clear the emphasis. Activating a region clears the search. Use `viewer.scroll_to_highlight(id)` to return to a region even if it is already active.
+
+Replacing `object` clears the old regions and target. To open another document at a marked region, supply both in the same call: `viewer.param.update(object=data, highlights=[cell], active_highlight="south")`.
 
 On a live server or kernel, navigation and search update these parameters in Python. Setting them in Python updates the controls. Each viewer keeps its own state and defaults to a height of 600 pixels. Use `sizing_mode="stretch_both"` to let the viewer resize with its container.
 

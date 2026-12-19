@@ -146,6 +146,159 @@ function addLinks(paper, annotations, viewport, doc, fail) {
   }
 }
 
+function getSelection(paper) {
+  // In a Panel shadow root the document range may be retargeted to the host.
+  return paper.getRootNode().getSelection?.() ?? document.getSelection()
+}
+
+function selectionDetail(paper, viewport, number) {
+  const selection = getSelection(paper)
+  if (!selection?.rangeCount || selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  if (!paper.contains(range.commonAncestorContainer)) return
+  const text = selection.toString()
+  if (!text.trim()) return
+  const bounds = paper.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return
+  const point = (x, y) => viewport.convertToPdfPoint(
+    (x - bounds.left) * viewport.width / bounds.width,
+    (y - bounds.top) * viewport.height / bounds.height,
+  )
+  const quads = []
+  const seen = new Set()
+  for (const { left, top, right, bottom } of range.getClientRects()) {
+    if (left >= right || top >= bottom) continue
+    // A fully selected span and its text node can produce the same rectangle.
+    const key = `${left},${top},${right},${bottom}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    quads.push([...point(left, bottom), ...point(right, bottom), ...point(right, top), ...point(left, top)])
+    if (quads.length === 256) break
+  }
+  if (quads.length) return { page: number, text: text.slice(0, 4096).toWellFormed(), quads }
+}
+
+function highlightLayer(model, reader, paper, viewport, number, signal) {
+  const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag)
+  const layer = svg('svg')
+  layer.classList.add('pdf-highlight-layer')
+  layer.setAttribute('viewBox', `0 0 ${viewport.width} ${viewport.height}`)
+  paper.querySelector('.textLayer').before(layer)
+  const groups = new Map()
+  let hovered, start, selectionFrame
+
+  function send(name, detail) {
+    model.send_event(name, new CustomEvent(name, { detail }))
+  }
+
+  function activate(id) {
+    send('highlight_click', { id, page: number })
+  }
+
+  function markActive() {
+    const active = groups.get(model.active_highlight)
+    for (const group of groups.values()) {
+      group.classList.toggle('active', group === active)
+    }
+    return active
+  }
+
+  function center() {
+    const active = markActive()
+    if (!active) return
+    const scroller = paper.parentElement
+    const target = active.getBoundingClientRect()
+    const area = scroller.getBoundingClientRect()
+    scroller.scrollBy({
+      left: target.left + target.width / 2 - area.left - area.width / 2,
+      top: target.top + target.height / 2 - area.top - area.height / 2,
+    })
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      active.animate([{ strokeWidth: 4 }, { strokeWidth: 1.5 }], { duration: 600 })
+    }
+  }
+
+  function paint() {
+    layer.replaceChildren()
+    groups.clear()
+    hovered = null
+    for (const { id, page, label, quads, color, opacity } of model.highlights) {
+      if (page !== number) continue
+      const group = svg('g')
+      group.dataset.id = id
+      group.setAttribute('role', 'button')
+      group.setAttribute('tabindex', '0')
+      group.setAttribute('aria-label', label)
+      group.setAttribute('fill', color)
+      group.setAttribute('fill-opacity', opacity)
+      group.onkeydown = event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        if (!event.repeat) activate(id)
+      }
+      for (const quad of quads) {
+        const points = []
+        for (let i = 0; i < quad.length; i += 2) {
+          points.push(viewport.convertToViewportPoint(quad[i], quad[i + 1]).join(','))
+        }
+        const polygon = svg('polygon')
+        polygon.setAttribute('points', points.join(' '))
+        group.append(polygon)
+      }
+      groups.set(id, group)
+      layer.append(group)
+    }
+    markActive()
+  }
+
+  // Keep the text layer as the pointer target. Test the actual polygons in
+  // reverse paint order, so a slanted edge or a gap between lines is not a hit.
+  function hit(event) {
+    if (!groups.size || event.target?.closest?.('.pdf-link')) return
+    const ctm = layer.getScreenCTM()
+    if (!ctm || ctm.a * ctm.d === ctm.b * ctm.c) return
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(ctm.inverse())
+    for (let group = layer.lastElementChild; group; group = group.previousElementSibling) {
+      for (const polygon of group.children) {
+        if (polygon.isPointInFill(point)) return group.dataset.id
+      }
+    }
+  }
+
+  paper.onpointermove = event => {
+    if (event.buttons) return
+    const id = hit(event)
+    if (id && id !== hovered) send('highlight_hover', { id, page: number })
+    hovered = id
+  }
+  paper.onpointerleave = () => { hovered = null }
+  paper.onpointerdown = event => {
+    if (event.button !== 0) return
+    cancelAnimationFrame(selectionFrame)
+    start = event
+    document.addEventListener('pointerup', () => {
+      // A click inside selected text collapses the range on mouseup, after pointerup.
+      selectionFrame = requestAnimationFrame(() => { if (!signal.aborted) selected() })
+    }, { once: true, signal })
+  }
+  paper.onclick = event => {
+    if (!start || Math.hypot(start.clientX - event.clientX, start.clientY - event.clientY) > 4 ||
+        !(getSelection(paper)?.isCollapsed ?? true)) return
+    const id = hit(event)
+    if (id) activate(id)
+  }
+  function selected() {
+    const detail = selectionDetail(paper, viewport, number)
+    if (detail) send('text_select', detail)
+  }
+  reader.addEventListener('keyup', event => {
+    if (event.shiftKey && event.key.startsWith('Arrow')) selected()
+  }, { signal })
+  paint()
+  center()
+  return { paint, center }
+}
+
 function renderCanvas(page, viewport, signal) {
   const canvas = document.createElement('canvas')
   const ratio = Math.min(devicePixelRatio, 2, Math.sqrt(16e6 / (viewport.width * viewport.height)))
@@ -222,7 +375,7 @@ export function render({ model, el, view }) {
   if (dark) reader.style.colorScheme = 'dark'
   else syncTheme()
   el.querySelector('small').hidden = !standalone
-  let current, drawing, width, visible = false, needsOpen = true
+  let current, drawing, overlay, width, visible = false, needsOpen = true
   const thumbnails = new Map()
 
   function resetThumbnails() {
@@ -234,6 +387,7 @@ export function render({ model, el, view }) {
 
   function close() {
     drawing?.abort()
+    overlay = null
     resetThumbnails()
     pages.replaceChildren()
     matches.textContent = ''
@@ -317,6 +471,7 @@ export function render({ model, el, view }) {
 
   async function draw() {
     drawing?.abort()
+    overlay = null
     const doc = current
     if (!doc?.pdf) return
     const count = doc.pdf.numPages
@@ -360,6 +515,7 @@ export function render({ model, el, view }) {
       pages.scrollTo(0, 0)
       doc.bus.dispatch('updatetextlayermatches', { pageIndex: number - 1 })
       doc.bus.dispatch('textlayerrendered', { pageNumber: number, source: { textLayer: text } })
+      if (!signal.aborted) overlay = highlightLayer(model, reader, paper, viewport, number, signal)
     } catch (error) {
       if (!signal.aborted) {
         console.error('PDF page rendering failed', error)
@@ -483,6 +639,7 @@ export function render({ model, el, view }) {
       if (key !== 'Enter') return
       search(true, shiftKey)
     } else {
+      if (shiftKey && key.startsWith('Arrow')) return
       const button = { ArrowRight: next, PageDown: next, ArrowLeft: previous, PageUp: previous,
         '+': plus, '=': plus, '-': minus, '0': zoom, r: rotate, R: rotate }[key]
       if (!button) return
@@ -491,6 +648,15 @@ export function render({ model, el, view }) {
     event.preventDefault()
     event.stopPropagation()
   }
+  model.on('highlights', () => overlay?.paint())
+  model.on('active_highlight', () => {
+    // The matching regions may arrive later in the same update.
+    const layer = overlay
+    if (layer) requestAnimationFrame(() => { if (layer === overlay) layer.center() })
+  })
+  model.on('msg:custom', data => {
+    if (data.scroll_to_highlight === model.active_highlight) overlay?.center()
+  })
   model.on('object', open)
   model.on('page', draw)
   model.on('zoom', draw)
