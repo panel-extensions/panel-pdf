@@ -87,6 +87,48 @@ def _ocr_word(word):
     return dict(text=text, quad=quad, confidence=confidence)
 
 
+_EVENT_FIELDS = {
+    "highlight_click": {"id", "page", "generation"},
+    "highlight_hover": {"id", "page", "generation"},
+    "ocr_request": {"page", "generation"},
+    "text_select": {"page", "text", "quads", "generation"},
+}
+
+
+def _event_detail(name, detail, generation):
+    """Return the detail of a browser event, or None if it is malformed or stale."""
+    if not isinstance(detail, dict) or detail.keys() != _EVENT_FIELDS[name]:
+        return None
+    if type(detail["generation"]) is not int or detail["generation"] != generation:
+        return None
+    page = detail["page"]
+    if type(page) is not int or not 1 <= page <= 2**31 - 1:
+        return None
+    if name == "ocr_request":
+        return dict(detail)
+    if name != "text_select":
+        if not isinstance(detail["id"], str):
+            return None
+        return dict(id=detail["id"], page=page)
+    # The browser caps selections in UTF-16 code units and replaces lone surrogates.
+    text, quads = detail["text"], detail["quads"]
+    if (
+        not isinstance(text, str)
+        or not text.strip()
+        or len(text.encode("utf-16-le", "surrogatepass")) > 8192
+        or re.search(r"[\ud800-\udfff]", text)
+        or not isinstance(quads, list)
+        or not 1 <= len(quads) <= 256
+    ):
+        return None
+    try:
+        checked = [list(_quad(q)) for q in quads]
+    except ValueError:
+        return None
+    # Generation is internal. Callbacks see the documented page, text and quads.
+    return dict(page=page, text=text, quads=checked)
+
+
 class _PDFSource(param.Parameter):
     def __set__(self, obj, val):
         # Snapshot trusted Python inputs before they reach the synchronized model.
@@ -231,7 +273,8 @@ class PDFViewer(JSComponent):
     ``text`` (up to 4096 UTF-16 code units) and up to 256 ``quads`` in the
     same coordinates as `Highlight`. ``ocr_request`` reports ``page`` and
     ``generation`` when a page without native text or a supplied OCR layer
-    comes into view. Treat browser events as user input, not verified
+    comes into view. The viewer drops stale or malformed events before
+    callbacks run, but treat browser events as user input, not verified
     document contents.
     """
 
@@ -322,21 +365,27 @@ class PDFViewer(JSComponent):
         self.ocr_text_layers = {}
 
     def _process_event(self, event):
-        if isinstance(event, DOMEvent) and event.node in ("ocr_request", "text_select"):
-            detail = event.data.get("detail")
-            if not isinstance(detail, dict):
+        if isinstance(event, DOMEvent) and event.node in _EVENT_FIELDS:
+            detail = _event_detail(event.node, event.data.get("detail"), self.document_generation)
+            if detail is None:
                 return
-            generation = detail.get("generation")
-            if type(generation) is not int or generation != self.document_generation:
+            if event.node.startswith("highlight_") and not any(
+                h.id == detail["id"] and h.page == detail["page"] for h in self.highlights
+            ):
                 return
-            if event.node == "ocr_request":
-                page = detail.get("page")
-                if type(page) is not int or page < 1:
-                    return
-            else:
-                # Preserve the selection API while discarding events still in transit at replacement.
-                del detail["generation"]
+            event.data["detail"] = detail
         super()._process_event(event)
+
+    def _process_property_change(self, msg):
+        params = super()._process_property_change(msg)
+        # The browser only navigates. Drop writes to state the server owns, and
+        # targets that would fail validation, instead of raising on client input.
+        for name in ("document_generation", "highlights", "object", "ocr_text_layers"):
+            params.pop(name, None)
+        target = params.get("active_highlight")
+        if target is not None and not any(h.id == target for h in self.highlights):
+            del params["active_highlight"]
+        return params
 
     def _sync_highlights(self, *events):
         if self._restoring_target:

@@ -10,6 +10,7 @@ import pytest
 from panel.tests.util import serve_component, wait_until
 from playwright.sync_api import expect
 from reportlab.pdfgen.canvas import Canvas
+from tornado.iostream import StreamClosedError
 from tornado.web import RequestHandler
 
 from panel_pdf import PDFViewer
@@ -148,6 +149,64 @@ def test_full_response_fallback(page):
     assert transfers == [(0, len(data))]
 
 
+def test_full_response_size_limit(page):
+    """Stop reading a full response from a server without range support at 128 MiB."""
+    state = {"closed": False, "completed": False}
+
+    class Unbounded(RequestHandler):
+        async def get(self):
+            self.set_header("Content-Type", "application/pdf")
+            padding = b" " * 2**20
+            try:
+                self.write(survey())
+                for _ in range(256):
+                    self.write(padding)
+                    await self.flush()
+                await self.finish()
+            except StreamClosedError:
+                state["closed"] = True
+            else:
+                state["completed"] = True
+
+    viewer = PDFViewer(object="/lab/large.pdf", width=480)
+    serve_component(page, viewer, prefix="/lab", suffix="/lab/", extra_patterns=[(r"/large\.pdf", Unbounded)])
+    expect(page.get_by_text("Could not open PDF")).to_be_visible(timeout=30000)
+    wait_until(lambda: state["closed"], page)
+    assert not state["completed"]
+
+
+def test_thumbnail_rail_renders_nearby_pages_only(page):
+    data = BytesIO()
+    canvas = Canvas(data, pagesize=(200, 200), invariant=True)
+    for number in range(1, 5001):
+        canvas.drawString(20, 100, f"PAGE {number:04}")
+        canvas.showPage()
+    canvas.save()
+    viewer = PDFViewer(object=data.getvalue(), width=480)
+    serve_component(page, viewer)
+    reader = page.locator(".pdf-reader")
+    layer = reader.locator(".textLayer")
+    expect(layer).to_contain_text("PAGE 0001")
+    reader.get_by_role("button", name="Thumbnails").click()
+    rail = reader.locator("aside")
+    expect(rail.get_by_role("button", name="Show page 1", exact=True).locator("canvas")).to_be_visible()
+    assert rail.locator("button").count() <= 20
+    rail.hover()
+    page.mouse.wheel(0, 5000 * 156)
+    last = rail.get_by_role("button", name="Show page 5000")
+    expect(last.locator("canvas")).to_be_visible()
+    assert rail.locator("button").count() <= 20
+    last.click()
+    expect(layer).to_contain_text("PAGE 5000")
+    expect(last).to_have_attribute("aria-current", "page")
+    viewer.page = 2500
+    middle = rail.get_by_role("button", name="Show page 2500", exact=True)
+    expect(middle).to_have_attribute("aria-current", "page")
+    expect(middle).to_be_in_viewport()
+    expect(rail.locator("[aria-current]")).to_have_count(1)
+    assert rail.locator("button").count() <= 20
+
+
 def test_dark_search_and_lazy_thumbnails(page, long_pdf, output_path):
     page.emulate_media(color_scheme="dark")
     serve_ranges(page, long_pdf)
@@ -161,6 +220,8 @@ def test_dark_search_and_lazy_thumbnails(page, long_pdf, output_path):
     first = reader.get_by_role("button", name="Show page 1", exact=True)
     expect(first.locator("canvas")).to_be_visible()
     assert reader.locator("aside canvas").count() <= 5
+    reader.locator("aside").hover()
+    page.mouse.wheel(0, 24 * 156)
     middle = reader.get_by_role("button", name="Show page 25")
     middle.scroll_into_view_if_needed()
     expect(middle.locator("canvas")).to_be_visible()
