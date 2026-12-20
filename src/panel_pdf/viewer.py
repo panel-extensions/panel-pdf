@@ -114,6 +114,7 @@ def _event_detail(name, detail, generation):
     text, quads = detail["text"], detail["quads"]
     if (
         not isinstance(text, str)
+        or len(text) > 4096
         or not text.strip()
         or len(text.encode("utf-16-le", "surrogatepass")) > 8192
         or re.search(r"[\ud800-\udfff]", text)
@@ -366,6 +367,8 @@ class PDFViewer(JSComponent):
 
     def _process_event(self, event):
         if isinstance(event, DOMEvent) and event.node in _EVENT_FIELDS:
+            if not isinstance(event.data, dict):
+                return
             detail = _event_detail(event.node, event.data.get("detail"), self.document_generation)
             if detail is None:
                 return

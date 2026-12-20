@@ -9,7 +9,10 @@ const maxFullBytes = 128 * 1024 ** 2
 const thumbnailRow = 156
 
 async function readBody(response, limit) {
-  if (+response.headers.get('Content-Length') > limit) throw new Error('PDF response too large')
+  if (+response.headers.get('Content-Length') > limit) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error('PDF response too large')
+  }
   if (!response.body) return new Uint8Array(0)
   const reader = response.body.getReader()
   const chunks = []
@@ -538,11 +541,11 @@ export function render({ model, el, view }) {
   }
 
   function layoutThumbnails() {
-    if (!before.isConnected) return
+    if (!before.isConnected || !current?.pdf) return
     const count = current.pdf.numPages
     const top = rail.scrollTop - before.offsetTop
-    const first = Math.max(1, Math.floor(top / thumbnailRow) - 4)
-    const last = Math.min(count, Math.ceil((top + rail.clientHeight) / thumbnailRow) + 5)
+    const first = Math.min(count, Math.max(1, Math.floor(top / thumbnailRow) - 4))
+    const last = Math.max(first, Math.min(count, Math.ceil((top + rail.clientHeight) / thumbnailRow) + 5))
     if (shownRange === `${first}-${last}`) return
     shownRange = `${first}-${last}`
     for (const [number, button] of shown) {
@@ -553,24 +556,27 @@ export function render({ model, el, view }) {
       button.remove()
       shown.delete(number)
     }
-    const buttons = []
+    // Keep mounted buttons in place so a focused thumbnail keeps its focus.
+    let firstKept = Infinity
+    for (const number of shown.keys()) firstKept = Math.min(firstKept, number)
+    const prepend = []
+    const append = []
     for (let number = first; number <= last; number++) {
-      let button = shown.get(number)
-      if (!button) {
-        button = document.createElement('button')
-        button.type = 'button'
-        button.value = button.textContent = number
-        button.ariaLabel = `Show page ${number}`
-        if (number === model.page) button.ariaCurrent = 'page'
-        button.onclick = () => model.page = number
-        shown.set(number, button)
-        lazy.observe(button)
-      }
-      buttons.push(button)
+      if (shown.has(number)) continue
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.value = button.textContent = number
+      button.ariaLabel = `Show page ${number}`
+      if (number === model.page) button.ariaCurrent = 'page'
+      button.onclick = () => model.page = number
+      shown.set(number, button)
+      lazy.observe(button)
+      ;(number < firstKept ? prepend : append).push(button)
     }
     before.style.height = `${(first - 1) * thumbnailRow}px`
     after.style.height = `${(count - last) * thumbnailRow}px`
-    before.after(...buttons)
+    if (prepend.length) before.after(...prepend)
+    if (append.length) after.before(...append)
   }
 
   function selectThumbnail() {

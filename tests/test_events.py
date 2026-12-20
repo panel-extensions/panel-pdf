@@ -45,6 +45,15 @@ def test_ignore_forged_highlight_event(viewer, name, detail):
     assert not received(viewer, name, detail)
 
 
+@pytest.mark.parametrize("name", ["highlight_click", "highlight_hover", "ocr_request", "text_select"])
+@pytest.mark.parametrize("data", [None, "detail", [1, 2, 3]])
+def test_ignore_event_without_detail_object(viewer, name, data):
+    callbacks = []
+    viewer.on_event(name, callbacks.append)
+    viewer._process_event(DOMEvent(None, name, data))
+    assert not callbacks
+
+
 def test_ignore_highlight_event_after_regions_change(viewer):
     viewer.highlights = []
     assert not received(viewer, "highlight_click", dict(id="south", page=8, generation=0))
@@ -109,8 +118,9 @@ def test_ignore_out_of_range_ocr_request(detail):
 
 def test_client_can_only_target_known_regions(viewer):
     viewer.page = 2
-    viewer._process_events({"active_highlight": "missing"})
-    assert (viewer.active_highlight, viewer.page) == (None, 2)
+    for target in ("missing", 123, ["south"]):
+        viewer._process_events({"active_highlight": target})
+        assert (viewer.active_highlight, viewer.page) == (None, 2)
     viewer._process_events({"active_highlight": "south"})
     assert (viewer.active_highlight, viewer.page) == ("south", 8)
     viewer._process_events({"active_highlight": None})
@@ -123,9 +133,10 @@ def test_client_cannot_change_server_owned_parameters(viewer):
             "document_generation": 5,
             "object": "/other.pdf",
             "highlights": [],
-            "ocr_text_layers": {},
+            "ocr_text_layers": {1: {"generation": 0, "words": []}},
             "page": 3,
         }
     )
     assert (viewer.document_generation, viewer.object, viewer.page) == (0, b"a", 3)
+    assert viewer.ocr_text_layers == {}
     assert [h.id for h in viewer.highlights] == ["south"]

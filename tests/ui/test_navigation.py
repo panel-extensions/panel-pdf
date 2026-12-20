@@ -149,7 +149,8 @@ def test_full_response_fallback(page):
     assert transfers == [(0, len(data))]
 
 
-def test_full_response_size_limit(page):
+@pytest.mark.parametrize("declared", [False, True])
+def test_full_response_size_limit(page, declared):
     """Stop reading a full response from a server without range support at 128 MiB."""
     state = {"closed": False, "completed": False}
 
@@ -157,6 +158,8 @@ def test_full_response_size_limit(page):
         async def get(self):
             self.set_header("Content-Type", "application/pdf")
             padding = b" " * 2**20
+            if declared:
+                self.set_header("Content-Length", str(len(survey()) + 256 * len(padding)))
             try:
                 self.write(survey())
                 for _ in range(256):
@@ -183,7 +186,9 @@ def test_thumbnail_rail_renders_nearby_pages_only(page):
         canvas.showPage()
     canvas.save()
     viewer = PDFViewer(object=data.getvalue(), width=480)
-    serve_component(page, viewer)
+    jump = pn.ui.Button(label="Go to 2500")
+    jump.on_click(lambda _: setattr(viewer, "page", 2500))
+    serve_component(page, pn.ui.Column(jump, viewer))
     reader = page.locator(".pdf-reader")
     layer = reader.locator(".textLayer")
     expect(layer).to_contain_text("PAGE 0001")
@@ -191,6 +196,13 @@ def test_thumbnail_rail_renders_nearby_pages_only(page):
     rail = reader.locator("aside")
     expect(rail.get_by_role("button", name="Show page 1", exact=True).locator("canvas")).to_be_visible()
     assert rail.locator("button").count() <= 20
+    # Moving the rendered range keeps mounted thumbnails, and keyboard focus, in place.
+    focused = rail.get_by_role("button", name="Show page 2", exact=True)
+    focused.focus()
+    shown = rail.locator("button").count()
+    rail.evaluate("rail => rail.scrollBy(0, 156)")
+    expect(rail.get_by_role("button", name=f"Show page {shown + 1}", exact=True)).to_be_attached()
+    expect(focused).to_be_focused()
     rail.hover()
     page.mouse.wheel(0, 5000 * 156)
     last = rail.get_by_role("button", name="Show page 5000")
@@ -199,7 +211,7 @@ def test_thumbnail_rail_renders_nearby_pages_only(page):
     last.click()
     expect(layer).to_contain_text("PAGE 5000")
     expect(last).to_have_attribute("aria-current", "page")
-    viewer.page = 2500
+    page.get_by_role("button", name="Go to 2500").click()
     middle = rail.get_by_role("button", name="Show page 2500", exact=True)
     expect(middle).to_have_attribute("aria-current", "page")
     expect(middle).to_be_in_viewport()
