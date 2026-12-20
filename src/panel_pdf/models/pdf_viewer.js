@@ -3,6 +3,38 @@ import { AnnotationMode, AnnotationType, getDocument, PDFDataRangeTransport, PDF
 import { EventBus, FindState, PDFFindController, PDFLinkService, TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs'
 
 const chunkSize = 65536
+// Servers without range support send the whole file in one response.
+const maxFullBytes = 128 * 1024 ** 2
+// Thumbnail button height plus its bottom margin in pdf_viewer.css.
+const thumbnailRow = 156
+
+async function readBody(response, limit) {
+  if (+response.headers.get('Content-Length') > limit) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error('PDF response too large')
+  }
+  if (!response.body) return new Uint8Array(0)
+  const reader = response.body.getReader()
+  const chunks = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > limit) {
+      void reader.cancel().catch(() => {})
+      throw new Error('PDF response too large')
+    }
+    chunks.push(value)
+  }
+  const data = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    data.set(chunk, offset)
+    offset += chunk.length
+  }
+  return data
+}
 
 async function readPDF(source, signal, failed) {
   // PDF.js transfers the buffer to its worker. Keep the model's copy intact.
@@ -19,7 +51,7 @@ async function readPDF(source, signal, failed) {
     const response = await fetch(url, {
       headers, signal, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
     })
-    if (!length && response.status === 200) return new Uint8Array(await response.arrayBuffer())
+    if (!length && response.status === 200) return readBody(response, maxFullBytes)
     const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range'))
     if (response.status !== 206 || !match || +match[1] !== begin ||
         +match[2] !== Math.min(end, +match[3]) - 1 || (length && +match[3] !== length)) {
@@ -29,7 +61,7 @@ async function readPDF(source, signal, failed) {
     const tag = response.headers.get('ETag')
     if (etag && tag && tag !== etag) throw new Error('PDF changed during loading')
     if (tag?.startsWith('"')) etag = tag
-    const data = new Uint8Array(await response.arrayBuffer())
+    const data = await readBody(response, +match[2] + 1 - begin)
     if (data.length !== +match[2] + 1 - begin) throw new Error('Incomplete PDF range')
     return data
   }
@@ -242,7 +274,7 @@ function highlightLayer(model, reader, paper, viewport, number, generation, sign
   }
 
   function activate(id) {
-    send('highlight_click', { id, page: number })
+    send('highlight_click', { id, page: number, generation })
   }
 
   function markActive() {
@@ -318,7 +350,7 @@ function highlightLayer(model, reader, paper, viewport, number, generation, sign
   paper.onpointermove = event => {
     if (event.buttons) return
     const id = hit(event)
-    if (id && id !== hovered) send('highlight_hover', { id, page: number })
+    if (id && id !== hovered) send('highlight_hover', { id, page: number, generation })
     hovered = id
   }
   paper.onpointerleave = () => { hovered = null }
@@ -427,11 +459,17 @@ export function render({ model, el, view }) {
   el.querySelector('small').hidden = !standalone
   let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true
   const thumbnails = new Map()
+  // Only the rows near the visible part of the rail exist, between two spacers.
+  const shown = new Map()
+  let shownRange
+  const [before, after] = [document.createElement('div'), document.createElement('div')]
 
   function resetThumbnails() {
     lazy.disconnect()
     for (const task of thumbnails.values()) task.abort()
     thumbnails.clear()
+    shown.clear()
+    shownRange = null
     rail.replaceChildren()
   }
 
@@ -497,26 +535,60 @@ export function render({ model, el, view }) {
   function showThumbnails() {
     resetThumbnails()
     if (rail.hidden || !visible || !current?.pdf) return
-    for (let number = 1; number <= current.pdf.numPages; number++) {
+    rail.append(before, after)
+    layoutThumbnails()
+    selectThumbnail()
+  }
+
+  function layoutThumbnails() {
+    if (!before.isConnected || !current?.pdf) return
+    const count = current.pdf.numPages
+    const top = rail.scrollTop - before.offsetTop
+    const first = Math.min(count, Math.max(1, Math.floor(top / thumbnailRow) - 4))
+    const last = Math.max(first, Math.min(count, Math.ceil((top + rail.clientHeight) / thumbnailRow) + 5))
+    if (shownRange === `${first}-${last}`) return
+    shownRange = `${first}-${last}`
+    for (const [number, button] of shown) {
+      if (number >= first && number <= last) continue
+      lazy.unobserve(button)
+      thumbnails.get(button)?.abort()
+      thumbnails.delete(button)
+      button.remove()
+      shown.delete(number)
+    }
+    // Keep mounted buttons in place so a focused thumbnail keeps its focus.
+    let firstKept = Infinity
+    for (const number of shown.keys()) firstKept = Math.min(firstKept, number)
+    const prepend = []
+    const append = []
+    for (let number = first; number <= last; number++) {
+      if (shown.has(number)) continue
       const button = document.createElement('button')
       button.type = 'button'
       button.value = button.textContent = number
       button.ariaLabel = `Show page ${number}`
+      if (number === model.page) button.ariaCurrent = 'page'
       button.onclick = () => model.page = number
-      rail.append(button)
+      shown.set(number, button)
       lazy.observe(button)
+      ;(number < firstKept ? prepend : append).push(button)
     }
-    selectThumbnail()
+    before.style.height = `${(first - 1) * thumbnailRow}px`
+    after.style.height = `${(count - last) * thumbnailRow}px`
+    if (prepend.length) before.after(...prepend)
+    if (append.length) after.before(...append)
   }
 
   function selectThumbnail() {
     rail.querySelector('[aria-current]')?.removeAttribute('aria-current')
-    const selected = rail.children[model.page - 1]
-    if (!selected) return
-    selected.ariaCurrent = 'page'
-    if (selected.offsetTop < rail.scrollTop || selected.offsetTop + selected.offsetHeight > rail.scrollTop + rail.clientHeight) {
-      rail.scrollTop = selected.offsetTop - (rail.clientHeight - selected.offsetHeight) / 2
+    if (!before.isConnected) return
+    const top = before.offsetTop + (model.page - 1) * thumbnailRow
+    if (top < rail.scrollTop || top + thumbnailRow > rail.scrollTop + rail.clientHeight) {
+      rail.scrollTop = top - (rail.clientHeight - thumbnailRow) / 2
     }
+    layoutThumbnails()
+    const selected = shown.get(model.page)
+    if (selected) selected.ariaCurrent = 'page'
   }
 
   async function draw() {
@@ -664,6 +736,9 @@ export function render({ model, el, view }) {
     draw()
   })
   observer.observe(pages)
+  const railSize = new ResizeObserver(layoutThumbnails)
+  railSize.observe(rail)
+  rail.onscroll = layoutThumbnails
   let intersecting = false
   function updateVisibility() {
     if (visible === (intersecting && !document.hidden)) return
@@ -731,6 +806,7 @@ export function render({ model, el, view }) {
   model.on('search_query', () => search())
   model.on('remove', () => {
     observer.disconnect()
+    railSize.disconnect()
     visibility.disconnect()
     themeObserver.disconnect()
     parent?.model_proxy.off('dark_theme', syncTheme)
