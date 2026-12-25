@@ -401,22 +401,23 @@ export function render({ model, el, view }) {
     <section class="pdf-reader" aria-label="PDF viewer" tabindex="0">
       <nav aria-label="PDF pages">
         <button type="button" disabled aria-label="Thumbnails" aria-expanded="false">▤</button>
-        <div>
+        <div class="pdf-page-controls">
           <button type="button" disabled aria-label="Previous page">‹</button>
           <output>Loading PDF…</output>
           <button type="button" disabled aria-label="Next page">›</button>
         </div>
-        <div>
+        <div class="pdf-zoom-controls">
           <button type="button" disabled aria-label="Zoom out">−</button>
           <button type="button" disabled aria-label="Fit width" class="pdf-zoom"></button>
           <button type="button" disabled aria-label="Zoom in">+</button>
           <button type="button" disabled aria-label="Rotate clockwise">↻</button>
         </div>
         <div class="pdf-find">
-          <input type="search" aria-label="Find in PDF" placeholder="Find in PDF">
-          <output></output>
-          <button type="button" disabled aria-label="Previous match">↑</button>
-          <button type="button" disabled aria-label="Next match">↓</button>
+          <button type="button" disabled class="pdf-find-toggle" aria-label="Find in PDF" aria-expanded="false"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.7 12.7 17 17"/></svg></button>
+          <input type="search" aria-label="Find in PDF" placeholder="Find in PDF" hidden>
+          <output hidden></output>
+          <button type="button" disabled aria-label="Previous match" hidden>↑</button>
+          <button type="button" disabled aria-label="Next match" hidden>↓</button>
         </div>
         <small hidden>Browser only</small>
       </nav>
@@ -426,7 +427,9 @@ export function render({ model, el, view }) {
       </div>
     </section>`
   const reader = el.querySelector('section')
-  const [toggle, previous, next, minus, zoom, plus, rotate, up, down] = el.querySelectorAll('nav button')
+  const nav = el.querySelector('nav')
+  const find = el.querySelector('.pdf-find')
+  const [toggle, previous, next, minus, zoom, plus, rotate, findToggle, up, down] = el.querySelectorAll('nav button')
   const [label, matches] = el.querySelectorAll('output')
   const query = el.querySelector('input')
   const pages = el.querySelector('.pdf-pages')
@@ -457,7 +460,22 @@ export function render({ model, el, view }) {
   if (dark) reader.style.colorScheme = 'dark'
   else syncTheme()
   el.querySelector('small').hidden = !standalone
-  let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true
+  let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true, finding = false
+
+  function setFindOpen(open, { focus = false } = {}) {
+    if (finding !== open) {
+      const focusedInside = !open && find.contains(el.getRootNode().activeElement)
+      finding = open
+      nav.classList.toggle('pdf-finding', open)
+      findToggle.ariaExpanded = String(open)
+      query.hidden = matches.hidden = up.hidden = down.hidden = !open
+      if (focusedInside && !findToggle.disabled) findToggle.focus()
+    }
+    if (open && focus) {
+      query.focus()
+      query.select()
+    }
+  }
   const thumbnails = new Map()
   // Only the rows near the visible part of the rail exist, between two spacers.
   const shown = new Map()
@@ -480,6 +498,7 @@ export function render({ model, el, view }) {
     pages.replaceChildren()
     matches.textContent = ''
     for (const button of reader.querySelectorAll('nav button')) button.disabled = true
+    if (!model.search_query) setFindOpen(false)
     const doc = current
     current = null
     if (!doc) return
@@ -664,6 +683,8 @@ export function render({ model, el, view }) {
 
   function search(again = false, findPrevious = false) {
     query.value = model.search_query
+    if (query.value) setFindOpen(true)
+    else if (!again) setFindOpen(false)
     const doc = current
     if (!doc?.find) return
     up.disabled = down.disabled = !query.value
@@ -766,16 +787,33 @@ export function render({ model, el, view }) {
   plus.onclick = () => model.zoom = Math.min(4, model.zoom + 0.25)
   zoom.onclick = () => model.zoom = 1
   rotate.onclick = () => model.rotation = (model.rotation + 90) % 360
+  findToggle.onclick = () => {
+    if (finding) {
+      if (model.search_query) model.search_query = ''
+      else query.value = ''
+      setFindOpen(false)
+    } else {
+      setFindOpen(true, { focus: true })
+    }
+  }
   query.value = model.search_query
-  query.oninput = () => model.search_query = query.value
+  if (query.value) setFindOpen(true)
+  query.oninput = () => {
+    model.search_query = query.value
+    if (!query.value) setFindOpen(false)
+  }
   up.onclick = () => search(true, true)
   down.onclick = () => search(true)
   reader.onkeydown = event => {
     const { key, ctrlKey, metaKey, altKey, shiftKey, target } = event
     if (altKey) return
     if (ctrlKey || metaKey) {
-      if (shiftKey || key.toLowerCase() !== 'f') return
-      query.select()
+      if (shiftKey || key.toLowerCase() !== 'f' || findToggle.disabled) return
+      setFindOpen(true, { focus: true })
+    } else if (key === 'Escape' && finding) {
+      if (model.search_query) model.search_query = ''
+      else query.value = ''
+      setFindOpen(false)
     } else if (target === query) {
       if (key !== 'Enter') return
       search(true, shiftKey)
