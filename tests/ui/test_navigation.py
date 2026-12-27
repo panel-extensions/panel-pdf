@@ -313,29 +313,67 @@ def test_search_scrolls_to_match_on_new_page(page):
 
 
 def _assert_single_row_toolbar(reader):
-    metrics = reader.locator("nav").evaluate("""nav => {
+    metrics = reader.evaluate("""reader => {
+        const nav = reader.querySelector('nav')
         const box = nav.getBoundingClientRect()
-        const visible = [...nav.querySelectorAll('button, input, output')].filter(el => {
+        const readerBox = reader.getBoundingClientRect()
+        const inFlow = [...nav.querySelectorAll('button, input, output, small')].filter(el => {
             if (el.hidden) return false
             const style = getComputedStyle(el)
+            if (style.display === 'none' || style.position === 'absolute') return false
+            const zoomGroup = el.closest('.pdf-zoom-controls')
+            if (zoomGroup && getComputedStyle(zoomGroup).position === 'absolute') return false
             const rect = el.getBoundingClientRect()
-            return style.display !== 'none' && rect.width > 0 && rect.height > 0
+            return rect.width > 0 && rect.height > 0
         })
-        const centers = visible.map(el => {
+        const rects = inFlow.map(el => {
             const rect = el.getBoundingClientRect()
-            return rect.top + rect.height / 2
-        })
-        const tops = visible.map(el => el.getBoundingClientRect().top)
-        const bottoms = visible.map(el => el.getBoundingClientRect().bottom)
+            return {
+                label: el.getAttribute('aria-label') || el.tagName,
+                left: rect.left,
+                right: rect.right,
+                top: rect.top,
+                bottom: rect.bottom,
+                center: rect.top + rect.height / 2,
+            }
+        }).sort((a, b) => a.left - b.left)
+        let maxOverlap = 0
+        for (let i = 1; i < rects.length; i++) {
+            maxOverlap = Math.max(maxOverlap, rects[i - 1].right - rects[i].left)
+        }
+        const centers = rects.map(r => r.center)
+        const standalone = nav.querySelector('small')
+        let standaloneBox = null
+        if (standalone && !standalone.hidden) {
+            const style = getComputedStyle(standalone)
+            const r = standalone.getBoundingClientRect()
+            standaloneBox = {
+                position: style.position,
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+            }
+        }
         return {
             height: box.height,
             scrollWidth: nav.scrollWidth,
             clientWidth: nav.clientWidth,
             maxCenterDelta: Math.max(...centers) - Math.min(...centers),
-            minTop: Math.min(...tops),
-            maxBottom: Math.max(...bottoms),
+            minTop: Math.min(...rects.map(r => r.top)),
+            maxBottom: Math.max(...rects.map(r => r.bottom)),
+            minLeft: Math.min(...rects.map(r => r.left)),
+            maxRight: Math.max(...rects.map(r => r.right)),
+            maxOverlap,
             navTop: box.top,
             navBottom: box.bottom,
+            navLeft: box.left,
+            navRight: box.right,
+            readerLeft: readerBox.left,
+            readerRight: readerBox.right,
+            readerTop: readerBox.top,
+            readerBottom: readerBox.bottom,
+            standalone: standaloneBox,
         }
     }""")
     assert metrics["height"] <= 50
@@ -343,10 +381,27 @@ def _assert_single_row_toolbar(reader):
     assert metrics["maxCenterDelta"] <= 4
     assert metrics["minTop"] >= metrics["navTop"] - 1
     assert metrics["maxBottom"] <= metrics["navBottom"] + 1
+    assert metrics["minLeft"] >= metrics["navLeft"] - 1
+    assert metrics["maxRight"] <= metrics["navRight"] + 1
+    assert metrics["maxOverlap"] <= 0.5
+    if metrics["standalone"] and metrics["standalone"]["position"] == "absolute":
+        badge = metrics["standalone"]
+        assert badge["left"] >= metrics["readerLeft"] - 1
+        assert badge["right"] <= metrics["readerRight"] + 1
+        assert badge["top"] >= metrics["navBottom"] - 1
+        assert badge["bottom"] <= metrics["readerBottom"] + 1
     return metrics["height"]
 
 
-def test_compact_find_toolbar_interactions(page):
+def _usable_input_width(query):
+    return query.evaluate("""input => {
+        const rect = input.getBoundingClientRect()
+        const style = getComputedStyle(input)
+        return rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    }""")
+
+
+def test_compact_find_toolbar_interactions(page, output_path):
     viewer = PDFViewer(object=survey(), width=440, height=500)
     set_query = pn.ui.Button(label="Search from Python")
     set_query.on_click(lambda _: setattr(viewer, "search_query", "Sandbar"))
@@ -384,6 +439,12 @@ def test_compact_find_toolbar_interactions(page):
     query.fill("Lagoon")
     expect(reader.locator(".pdf-find output")).to_have_text("1/3")
     expect(reader.locator(".highlight.selected")).to_have_text("Lagoon")
+    page.mouse.move(0, 0)
+    reader.screenshot(path=f"{output_path}/compact-find-light.png")
+    page.evaluate("document.documentElement.dataset.theme = 'dark'")
+    expect(reader.locator("nav")).to_have_css("background-color", "rgb(32, 42, 57)")
+    reader.screenshot(path=f"{output_path}/compact-find-dark.png")
+    page.evaluate("delete document.documentElement.dataset.theme")
     expect(prev_match).to_be_enabled()
     expect(next_match).to_be_enabled()
     next_match.click()
@@ -428,6 +489,21 @@ def test_compact_find_toolbar_interactions(page):
     expect(reader.locator(".highlight")).to_have_count(0)
     wait_until(lambda: viewer.search_query == "", page)
 
+    # Closing an already empty find field collapses it and restores focus via both Escape and toggle.
+    find_toggle.click()
+    expect(query).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(find_toggle).to_have_attribute("aria-expanded", "false")
+    expect(query).to_be_hidden()
+    expect(find_toggle).to_be_focused()
+
+    find_toggle.click()
+    expect(query).to_be_focused()
+    find_toggle.click()
+    expect(find_toggle).to_have_attribute("aria-expanded", "false")
+    expect(query).to_be_hidden()
+    expect(find_toggle).to_be_focused()
+
     # Setting search_query from Python expands the field; clearing it collapses it.
     page.get_by_role("button", name="Search from Python").click()
     expect(find_toggle).to_have_attribute("aria-expanded", "true")
@@ -455,19 +531,157 @@ def test_initial_search_query_starts_expanded(page):
     _assert_single_row_toolbar(reader)
 
 
-@pytest.mark.parametrize("width", [320, 360, 440, 480, 600, 820])
+@pytest.mark.parametrize("width", [320, 360, 440, 480, 540, 600, 820])
 def test_toolbar_stays_single_row_across_widths(page, width):
     serve_component(page, PDFViewer(object=survey(), width=width, height=420))
     reader = page.locator(".pdf-reader")
     expect(reader.locator(".textLayer")).to_contain_text("SITE 01")
+    expect(reader.locator(".pdf-page-controls output")).to_have_attribute("aria-label", "Page 1 of 3")
     collapsed = _assert_single_row_toolbar(reader)
     reader.get_by_role("button", name="Find in PDF").click()
     query = reader.get_by_role("searchbox")
     query.fill("Lagoon")
     expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    expect(reader.locator(".pdf-find output")).to_have_attribute("aria-label", "Match 1 of 3")
     expanded = _assert_single_row_toolbar(reader)
     assert expanded == pytest.approx(collapsed, abs=1)
-    assert query.bounding_box()["width"] >= 45
+    assert _usable_input_width(query) >= 64
+
+
+def test_narrow_toolbar_long_document_and_standalone(page, tmp_path, output_path):
+    """Long page/match labels and the standalone badge stay non-overlapping with a usable search field."""
+    # 300-page live viewer at page 250 with 320 px width.
+    serve_component(
+        page, PDFViewer(object=survey(300), page=250, search_query="Lagoon", width=320, height=420)
+    )
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".textLayer")).to_contain_text("SITE 250")
+    expect(reader.locator(".pdf-find output")).to_have_text("250/300", timeout=15000)
+    expect(reader.locator(".pdf-find output")).to_have_attribute("aria-label", "Match 250 of 300")
+    page_output = reader.locator(".pdf-page-controls output")
+    expect(page_output).to_have_text("250/300")
+    expect(page_output).to_have_attribute("aria-label", "Page 250 of 300")
+    query = reader.get_by_role("searchbox")
+    expect(query).to_be_visible()
+    expect(reader.get_by_role("button", name="Previous match")).to_be_visible()
+    expect(reader.get_by_role("button", name="Next match")).to_be_visible()
+    expanded_height = _assert_single_row_toolbar(reader)
+    assert _usable_input_width(query) >= 64
+    reader.screenshot(path=f"{output_path}/narrow-300p-expanded.png")
+
+    # Collapsing search keeps the 320 px toolbar single-row and unclipped.
+    query.focus()
+    page.keyboard.press("Escape")
+    expect(query).to_be_hidden()
+    collapsed_height = _assert_single_row_toolbar(reader)
+    assert collapsed_height == pytest.approx(expanded_height, abs=1)
+
+    # Three-page standalone inline export at 320 px, collapsed and searching on page 2.
+    (tmp_path / "survey.pdf").write_bytes(survey())
+    exported = tmp_path / "narrow.html"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from pathlib import Path
+from panel_pdf import PDFViewer
+viewer = PDFViewer(object=Path('survey.pdf'), page=2, width=320, height=420)
+viewer.save('narrow.html', resources='inline')
+""",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    page.goto(exported.as_uri())
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".textLayer")).to_contain_text("SITE 02")
+    expect(reader.get_by_text("Browser only")).to_be_visible()
+    collapsed_standalone = _assert_single_row_toolbar(reader)
+
+    reader.get_by_role("button", name="Find in PDF").click()
+    query = reader.get_by_role("searchbox")
+    query.fill("Lagoon")
+    expect(reader.locator(".pdf-find output")).to_have_text("2/3")
+    expect(reader.get_by_text("Browser only")).to_be_visible()
+    expanded_standalone = _assert_single_row_toolbar(reader)
+    assert expanded_standalone == pytest.approx(collapsed_standalone, abs=1)
+    assert _usable_input_width(query) >= 64
+    reader.screenshot(path=f"{output_path}/narrow-standalone-expanded.png")
+
+
+def test_narrow_view_menu_and_resize_focus(page):
+    """Collapsing zoom/rotate into the menu preserves focus and lets users zoom without clearing matches."""
+    viewer = PDFViewer(object=survey(), sizing_mode="stretch_width", height=420, search_query="Lagoon")
+    page.set_viewport_size({"width": 640, "height": 600})
+    serve_component(page, viewer)
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".textLayer")).to_contain_text("SITE 01")
+    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    expect(reader.locator(".highlight.selected")).to_have_text("Lagoon")
+
+    zoom_in = reader.get_by_role("button", name="Zoom in")
+    view_toggle = reader.get_by_role("button", name="Zoom and rotate")
+    expect(zoom_in).to_be_visible()
+    expect(view_toggle).to_be_hidden()
+
+    # Focus Zoom in while searching at 640 px, then narrow to 440 px: focus transfers to the menu trigger.
+    zoom_in.focus()
+    expect(zoom_in).to_be_focused()
+    page.set_viewport_size({"width": 440, "height": 600})
+    expect(view_toggle).to_be_visible()
+    expect(view_toggle).to_be_focused()
+    _assert_single_row_toolbar(reader)
+
+    # Viewer shortcuts keep working immediately after resize.
+    page.keyboard.press("+")
+    wait_until(lambda: viewer.zoom == 1.25, page)
+    page.keyboard.press("r")
+    wait_until(lambda: viewer.rotation == 90, page)
+    expect(reader.locator(".highlight.selected")).to_have_text("Lagoon")
+
+    # Pointer users can open the labelled menu to zoom and rotate without clearing the active search.
+    view_toggle.click()
+    expect(view_toggle).to_have_attribute("aria-expanded", "true")
+    expect(zoom_in).to_be_visible()
+    menu_box = reader.locator(".pdf-zoom-controls").bounding_box()
+    reader_box = reader.bounding_box()
+    assert menu_box["x"] >= reader_box["x"] - 1
+    assert menu_box["x"] + menu_box["width"] <= reader_box["x"] + reader_box["width"] + 1
+    zoom_in.click()
+    wait_until(lambda: viewer.zoom == 1.5, page)
+    reader.get_by_role("button", name="Rotate clockwise").click()
+    wait_until(lambda: viewer.rotation == 180, page)
+    expect(reader.get_by_role("searchbox")).to_have_value("Lagoon")
+    expect(reader.locator(".highlight.selected")).to_have_text("Lagoon")
+
+    # Escape closes the menu first without closing search.
+    page.keyboard.press("Escape")
+    expect(view_toggle).to_have_attribute("aria-expanded", "false")
+    expect(view_toggle).to_be_focused()
+    expect(reader.get_by_role("searchbox")).to_be_visible()
+    expect(reader.locator(".highlight.selected")).to_have_text("Lagoon")
+
+    # At 320 px, Fit width remains reachable via the menu without clearing the selected match.
+    page.set_viewport_size({"width": 320, "height": 600})
+    expect(view_toggle.locator(".pdf-view-icon")).to_be_visible()
+    _assert_single_row_toolbar(reader)
+    expect(view_toggle).to_be_visible()
+    expect(view_toggle).to_be_focused()
+    view_toggle.click()
+    fit_width = reader.get_by_role("button", name="Fit width")
+    expect(fit_width).to_be_visible()
+    fit_width.click()
+    wait_until(lambda: viewer.zoom == 1.0, page)
+    expect(reader.locator(".highlight.selected")).to_have_text("Lagoon")
+    page.keyboard.press("Escape")
+    expect(view_toggle).to_be_focused()
+
+    # Widening back restores inline zoom controls and keeps focus in the viewer.
+    page.set_viewport_size({"width": 640, "height": 600})
+    expect(view_toggle).to_be_hidden()
+    expect(fit_width).to_be_visible()
+    expect(fit_width).to_be_focused()
 
 
 def test_scoped_shortcuts_and_two_way_sync(page):
