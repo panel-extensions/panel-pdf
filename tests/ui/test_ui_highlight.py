@@ -88,12 +88,14 @@ def test_exact_jump_click_keyboard_and_recycle(page, report, output_path):
     values = reader.get_by_text("28.4", exact=True)
     expect(values).to_have_count(2)
     expect(target).to_have_count(0)
+    reader.get_by_role("button", name="Find in PDF").click()
     query = reader.get_by_role("searchbox")
     query.fill("28.4")
     expect(reader.locator(".highlight.selected")).to_be_visible()
     action.click()
     expect(target).to_be_in_viewport()
-    expect(query).to_have_value("")
+    expect(query).to_be_hidden()
+    expect(reader.locator("input")).to_have_value("")
     expect(reader.locator(".textLayer")).to_contain_text("SITE 08")
     assert viewer.page == 8
     box = target.bounding_box()
@@ -129,6 +131,7 @@ def test_exact_jump_click_keyboard_and_recycle(page, report, output_path):
     assert target.bounding_box()["y"] == pytest.approx(box["y"], abs=2)
 
     # Leave during a redraw before the renderer can finish the active page.
+    reader.get_by_role("button", name="Find in PDF").click()
     reader.evaluate("""el => {
         el.querySelector('[aria-label="Zoom in"]').click()
         el.querySelector('[aria-label="Previous page"]').click()

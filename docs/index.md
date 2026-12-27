@@ -34,8 +34,9 @@ While the viewer has focus:
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+F or Cmd+F | Focus **Find in PDF** |
+| Ctrl+F or Cmd+F | Open and focus **Find in PDF** |
 | Enter or Shift+Enter in the search box | Next or previous match |
+| Escape | Close **Find in PDF** and clear matches |
 | Left and Right, or Page Up and Page Down | Previous or next page |
 | + or - | Zoom in or out |
 | 0 | Fit the page width |

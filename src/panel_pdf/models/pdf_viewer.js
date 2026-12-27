@@ -401,24 +401,28 @@ export function render({ model, el, view }) {
     <section class="pdf-reader" aria-label="PDF viewer" tabindex="0">
       <nav aria-label="PDF pages">
         <button type="button" disabled aria-label="Thumbnails" aria-expanded="false">▤</button>
-        <div>
+        <div class="pdf-page-controls">
           <button type="button" disabled aria-label="Previous page">‹</button>
           <output>Loading PDF…</output>
           <button type="button" disabled aria-label="Next page">›</button>
         </div>
-        <div>
-          <button type="button" disabled aria-label="Zoom out">−</button>
-          <button type="button" disabled aria-label="Fit width" class="pdf-zoom"></button>
-          <button type="button" disabled aria-label="Zoom in">+</button>
-          <button type="button" disabled aria-label="Rotate clockwise">↻</button>
+        <div class="pdf-view-controls">
+          <button type="button" disabled class="pdf-view-toggle" aria-label="Zoom and rotate" aria-expanded="false" hidden><span class="pdf-view-label"></span><span class="pdf-view-caret" aria-hidden="true">▾</span><svg class="pdf-view-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="8" cy="6" r="1.5"/><circle cx="13" cy="10" r="1.5"/><circle cx="7" cy="14" r="1.5"/></svg></button>
+          <div class="pdf-zoom-controls" role="group" aria-label="Zoom and rotate">
+            <button type="button" disabled aria-label="Zoom out">−</button>
+            <button type="button" disabled aria-label="Fit width" class="pdf-zoom"></button>
+            <button type="button" disabled aria-label="Zoom in">+</button>
+            <button type="button" disabled aria-label="Rotate clockwise">↻</button>
+          </div>
         </div>
         <div class="pdf-find">
-          <input type="search" aria-label="Find in PDF" placeholder="Find in PDF">
-          <output></output>
-          <button type="button" disabled aria-label="Previous match">↑</button>
-          <button type="button" disabled aria-label="Next match">↓</button>
+          <button type="button" disabled class="pdf-find-toggle" aria-label="Find in PDF" aria-expanded="false"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.7 12.7 17 17"/></svg></button>
+          <input type="search" aria-label="Find in PDF" placeholder="Find in PDF" hidden>
+          <output hidden></output>
+          <button type="button" disabled aria-label="Previous match" hidden>↑</button>
+          <button type="button" disabled aria-label="Next match" hidden>↓</button>
         </div>
-        <small hidden>Browser only</small>
+        <small class="pdf-standalone" hidden>Browser only</small>
       </nav>
       <div class="pdf-body">
         <aside aria-label="Page thumbnails" hidden></aside>
@@ -426,7 +430,12 @@ export function render({ model, el, view }) {
       </div>
     </section>`
   const reader = el.querySelector('section')
-  const [toggle, previous, next, minus, zoom, plus, rotate, up, down] = el.querySelectorAll('nav button')
+  const nav = el.querySelector('nav')
+  const viewControls = el.querySelector('.pdf-view-controls')
+  const zoomControls = el.querySelector('.pdf-zoom-controls')
+  const find = el.querySelector('.pdf-find')
+  const [toggle, previous, next, viewToggle, minus, zoom, plus, rotate, findToggle, up, down] = el.querySelectorAll('nav button')
+  const viewLabel = viewToggle.querySelector('.pdf-view-label')
   const [label, matches] = el.querySelectorAll('output')
   const query = el.querySelector('input')
   const pages = el.querySelector('.pdf-pages')
@@ -457,7 +466,181 @@ export function render({ model, el, view }) {
   if (dark) reader.style.colorScheme = 'dark'
   else syncTheme()
   el.querySelector('small').hidden = !standalone
-  let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true
+  let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true, finding = false
+  let zoomInMenu = false, viewMenuOpen = false, thumbsInMenu = false, compactLabel = false, shortCounts = false
+  let pageInfo = null, matchInfo = null, statusText = 'Loading PDF…'
+
+  function renderLabel(compact, short = shortCounts) {
+    compactLabel = compact
+    shortCounts = short
+    if (pageInfo) {
+      const full = `Page ${pageInfo.number} of ${pageInfo.count}`
+      label.textContent = short ? String(pageInfo.number) : compact ? `${pageInfo.number}/${pageInfo.count}` : full
+      label.ariaLabel = full
+      label.title = full
+    } else {
+      label.textContent = statusText
+      label.removeAttribute('aria-label')
+      label.title = statusText
+    }
+  }
+
+  function renderMatches(short = shortCounts) {
+    if (!matchInfo) {
+      matches.textContent = ''
+      matches.removeAttribute('aria-label')
+      matches.removeAttribute('title')
+    } else if (matchInfo.pending) {
+      matches.textContent = '…'
+      matches.ariaLabel = 'Searching'
+      matches.title = 'Searching'
+    } else {
+      const { index, total } = matchInfo
+      const full = total ? `Match ${index} of ${total}` : 'No matches'
+      matches.textContent = short ? (total ? String(index) : '0') : `${index}/${total}`
+      matches.ariaLabel = full
+      matches.title = full
+    }
+  }
+
+  function setStatus(text) {
+    pageInfo = null
+    statusText = text
+    renderLabel(compactLabel)
+    syncToolbar()
+  }
+
+  function positionViewMenu() {
+    if (!viewMenuOpen || !zoomInMenu) {
+      zoomControls.style.left = ''
+      return
+    }
+    zoomControls.style.left = '0px'
+    const readerBox = reader.getBoundingClientRect()
+    const menuBox = zoomControls.getBoundingClientRect()
+    const margin = 4
+    let shift = 0
+    if (menuBox.right > readerBox.right - margin) shift = (readerBox.right - margin) - menuBox.right
+    if (menuBox.left + shift < readerBox.left + margin) shift = (readerBox.left + margin) - menuBox.left
+    if (shift) zoomControls.style.left = `${Math.round(shift)}px`
+  }
+
+  function setViewMenuOpen(open, { focus = false } = {}) {
+    const nextOpen = Boolean(open && zoomInMenu)
+    if (viewMenuOpen === nextOpen) {
+      if (nextOpen) positionViewMenu()
+      return
+    }
+    const focusedInside = !nextOpen && zoomControls.contains(el.getRootNode().activeElement)
+    viewMenuOpen = nextOpen
+    viewToggle.ariaExpanded = String(nextOpen)
+    zoomControls.hidden = zoomInMenu && !nextOpen
+    if (nextOpen) {
+      positionViewMenu()
+      if (focus) {
+        const target = [...zoomControls.querySelectorAll('button')].find(button => !button.disabled)
+        target?.focus()
+      }
+    } else {
+      zoomControls.style.left = ''
+      if ((focus || focusedInside) && !viewToggle.hidden && !viewToggle.disabled) viewToggle.focus()
+    }
+  }
+
+  function applyToolbarTier({ corner, compact, menu, narrow, moveThumbs, shortCounts: short, clipCounts }, openMenu) {
+    reader.classList.toggle('pdf-standalone-corner', corner)
+    nav.classList.toggle('pdf-compact', compact)
+    nav.classList.toggle('pdf-zoom-menu', menu)
+    nav.classList.toggle('pdf-narrow', narrow)
+    nav.classList.toggle('pdf-clip-counts', clipCounts)
+    zoomInMenu = menu
+    if (moveThumbs !== thumbsInMenu) {
+      thumbsInMenu = moveThumbs
+      if (moveThumbs) zoomControls.prepend(toggle)
+      else nav.prepend(toggle)
+    }
+    const menuLabel = moveThumbs ? 'Thumbnails, zoom and rotate' : 'Zoom and rotate'
+    viewToggle.ariaLabel = menuLabel
+    zoomControls.ariaLabel = menuLabel
+    viewToggle.hidden = !menu
+    zoomControls.hidden = menu && !openMenu
+    renderLabel(compact, short)
+    renderMatches(short)
+  }
+
+  function syncToolbar() {
+    if (!nav.clientWidth) return
+    const root = el.getRootNode()
+    const active = root.activeElement
+    const wasInZoom = zoomControls.contains(active)
+    const wasOnViewToggle = active === viewToggle
+    const wasOnThumbs = active === toggle
+    const wasMenuOpen = viewMenuOpen
+    const overflow = () => nav.scrollWidth > nav.clientWidth + 1 || (finding && find.scrollWidth > find.clientWidth + 1)
+    const tiers = [
+      { corner: false, compact: false, menu: false, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false },
+      ...(standalone ? [{ corner: true, compact: false, menu: false, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false }] : []),
+      { corner: standalone, compact: true, menu: false, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: false, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true, shortCounts: true, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true, shortCounts: true, clipCounts: true },
+    ]
+    for (const tier of tiers) {
+      applyToolbarTier(tier, false)
+      if (!overflow()) break
+    }
+    viewMenuOpen = zoomInMenu && wasMenuOpen
+    viewToggle.ariaExpanded = String(viewMenuOpen)
+    zoomControls.hidden = zoomInMenu && !viewMenuOpen
+    if (viewMenuOpen) positionViewMenu()
+    else zoomControls.style.left = ''
+    if (wasInZoom) {
+      if (!zoomControls.hidden) {
+        if (root.activeElement !== active && !active.disabled) active.focus({ preventScroll: true })
+      } else if (!viewToggle.hidden && !viewToggle.disabled) {
+        viewToggle.focus({ preventScroll: true })
+      }
+    } else if (wasOnViewToggle) {
+      if (viewToggle.hidden) {
+        const target = !zoom.disabled ? zoom : [...zoomControls.querySelectorAll('button')].find(b => !b.disabled)
+        target?.focus({ preventScroll: true })
+      } else if (root.activeElement !== viewToggle && !viewToggle.disabled) {
+        viewToggle.focus({ preventScroll: true })
+      }
+    } else if (wasOnThumbs) {
+      if (thumbsInMenu && zoomControls.hidden && !viewToggle.hidden && !viewToggle.disabled) {
+        viewToggle.focus({ preventScroll: true })
+      } else if (root.activeElement !== toggle && !toggle.disabled) {
+        toggle.focus({ preventScroll: true })
+      }
+    } else if (active && nav.contains(active) && root.activeElement !== active && !active.hidden && !active.disabled) {
+      active.focus({ preventScroll: true })
+    }
+  }
+
+  function setFindOpen(open, { focus = false } = {}) {
+    if (finding !== open) {
+      const focusedInside = !open && find.contains(el.getRootNode().activeElement)
+      finding = open
+      nav.classList.toggle('pdf-finding', open)
+      findToggle.ariaExpanded = String(open)
+      query.hidden = matches.hidden = up.hidden = down.hidden = !open
+      syncToolbar()
+      if (focusedInside && !findToggle.disabled) findToggle.focus()
+    }
+    if (open && focus) {
+      query.focus()
+      query.select()
+    }
+  }
+
+  function closeFind() {
+    if (model.search_query) model.search_query = ''
+    else query.value = ''
+    setFindOpen(false)
+  }
   const thumbnails = new Map()
   // Only the rows near the visible part of the rail exist, between two spacers.
   const shown = new Map()
@@ -478,8 +661,11 @@ export function render({ model, el, view }) {
     overlay = updateOCR = null
     resetThumbnails()
     pages.replaceChildren()
-    matches.textContent = ''
+    matchInfo = null
+    renderMatches()
+    setViewMenuOpen(false)
     for (const button of reader.querySelectorAll('nav button')) button.disabled = true
+    if (!model.search_query) setFindOpen(false)
     const doc = current
     current = null
     if (!doc) return
@@ -499,7 +685,7 @@ export function render({ model, el, view }) {
   function fail(doc) {
     if (doc !== current) return
     close()
-    label.textContent = 'Could not open PDF'
+    setStatus('Could not open PDF')
     pages.textContent = 'Check that the file is a valid PDF and the URL is on this site.'
   }
 
@@ -602,12 +788,21 @@ export function render({ model, el, view }) {
       model.page = number
       return
     }
+    const active = el.getRootNode().activeElement
     previous.disabled = number === 1
     next.disabled = number === count
     minus.disabled = model.zoom <= 0.25
     plus.disabled = model.zoom >= 4
-    zoom.textContent = `${Math.round(model.zoom * 100)}%`
-    label.textContent = `Page ${number} of ${count}`
+    if ((active === minus && minus.disabled) || (active === plus && plus.disabled)) {
+      zoom.focus({ preventScroll: true })
+    }
+    const zoomText = `${Math.round(model.zoom * 100)}%`
+    zoom.textContent = zoomText
+    viewLabel.textContent = zoomText
+    viewToggle.title = `Zoom and rotate (${zoomText})`
+    pageInfo = { number, count }
+    renderLabel(compactLabel)
+    syncToolbar()
     selectThumbnail()
     pages.replaceChildren()
     if (doc.requested !== number || !width || !visible) doc.requested = null
@@ -664,12 +859,16 @@ export function render({ model, el, view }) {
 
   function search(again = false, findPrevious = false) {
     query.value = model.search_query
+    if (query.value) setFindOpen(true)
+    else if (!again) setFindOpen(false)
     const doc = current
     if (!doc?.find) return
     up.disabled = down.disabled = !query.value
     if (!query.value) {
       doc.bus.dispatch('findbarclose', {})
-      matches.textContent = ''
+      matchInfo = null
+      renderMatches()
+      syncToolbar()
       return
     }
     doc.bus.dispatch('find', { query: query.value, type: again ? 'again' : '', findPrevious, highlightAll: true })
@@ -689,7 +888,9 @@ export function render({ model, el, view }) {
     doc.find.setDocument(doc.pdf)
     function update({ matchesCount: { current: index, total }, state }) {
       if (doc !== current || !model.search_query) return
-      matches.textContent = state === FindState.PENDING ? '…' : `${index}/${total}`
+      matchInfo = state === FindState.PENDING ? { pending: true } : { index, total }
+      renderMatches()
+      syncToolbar()
     }
     bus.on('updatefindmatchescount', update)
     bus.on('updatefindcontrolstate', update)
@@ -698,7 +899,7 @@ export function render({ model, el, view }) {
   async function open() {
     close()
     const source = model.object
-    label.textContent = source == null ? 'No PDF' : 'Loading PDF…'
+    setStatus(source == null ? 'No PDF' : 'Loading PDF…')
     needsOpen = source != null && !visible
     if (source == null || needsOpen) return
     const doc = current = { controller: new AbortController(), generation: model.document_generation }
@@ -736,9 +937,18 @@ export function render({ model, el, view }) {
     draw()
   })
   observer.observe(pages)
+  const navSize = new ResizeObserver(syncToolbar)
+  navSize.observe(reader)
   const railSize = new ResizeObserver(layoutThumbnails)
   railSize.observe(rail)
   rail.onscroll = layoutThumbnails
+  function closeMenuOnOutsidePointer(event) {
+    if (viewMenuOpen && !event.composedPath().includes(viewControls)) setViewMenuOpen(false)
+  }
+  document.addEventListener('pointerdown', closeMenuOnOutsidePointer)
+  reader.addEventListener('focusin', event => {
+    if (viewMenuOpen && !viewControls.contains(event.target)) setViewMenuOpen(false)
+  })
   let intersecting = false
   function updateVisibility() {
     if (visible === (intersecting && !document.hidden)) return
@@ -758,24 +968,39 @@ export function render({ model, el, view }) {
   toggle.onclick = () => {
     rail.hidden = !rail.hidden
     toggle.ariaExpanded = String(!rail.hidden)
+    if (thumbsInMenu && viewMenuOpen) setViewMenuOpen(false, { focus: true })
     showThumbnails()
   }
+  viewToggle.onclick = event => setViewMenuOpen(!viewMenuOpen, { focus: event.detail === 0 })
   previous.onclick = () => { if (current?.pdf && model.page > 1) model.page-- }
   next.onclick = () => { if (current?.pdf && model.page < current.pdf.numPages) model.page++ }
   minus.onclick = () => model.zoom = Math.max(0.25, model.zoom - 0.25)
   plus.onclick = () => model.zoom = Math.min(4, model.zoom + 0.25)
   zoom.onclick = () => model.zoom = 1
   rotate.onclick = () => model.rotation = (model.rotation + 90) % 360
+  findToggle.onclick = () => {
+    if (finding) closeFind()
+    else setFindOpen(true, { focus: true })
+  }
   query.value = model.search_query
-  query.oninput = () => model.search_query = query.value
+  if (query.value) setFindOpen(true)
+  query.oninput = () => {
+    model.search_query = query.value
+    if (!query.value) setFindOpen(false)
+  }
   up.onclick = () => search(true, true)
   down.onclick = () => search(true)
   reader.onkeydown = event => {
     const { key, ctrlKey, metaKey, altKey, shiftKey, target } = event
     if (altKey) return
     if (ctrlKey || metaKey) {
-      if (shiftKey || key.toLowerCase() !== 'f') return
-      query.select()
+      if (shiftKey || key.toLowerCase() !== 'f' || findToggle.disabled) return
+      setViewMenuOpen(false)
+      setFindOpen(true, { focus: true })
+    } else if (key === 'Escape' && viewMenuOpen) {
+      setViewMenuOpen(false, { focus: true })
+    } else if (key === 'Escape' && finding) {
+      closeFind()
     } else if (target === query) {
       if (key !== 'Enter') return
       search(true, shiftKey)
@@ -806,11 +1031,13 @@ export function render({ model, el, view }) {
   model.on('search_query', () => search())
   model.on('remove', () => {
     observer.disconnect()
+    navSize.disconnect()
     railSize.disconnect()
     visibility.disconnect()
     themeObserver.disconnect()
     parent?.model_proxy.off('dark_theme', syncTheme)
     document.removeEventListener('visibilitychange', updateVisibility)
+    document.removeEventListener('pointerdown', closeMenuOnOutsidePointer)
     close()
   })
 }
