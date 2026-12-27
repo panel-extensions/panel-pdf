@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from io import BytesIO
@@ -394,6 +395,8 @@ def _assert_single_row_toolbar(reader):
     assert metrics["maxBottom"] <= metrics["navBottom"] + 1
     assert metrics["minLeft"] >= metrics["navLeft"] - 1
     assert metrics["maxRight"] <= metrics["navRight"] + 1
+    assert metrics["navLeft"] >= metrics["readerLeft"] - 1
+    assert metrics["navRight"] <= metrics["readerRight"] + 1
     assert metrics["maxOverlap"] <= 0.5
     if metrics["standalone"] and metrics["standalone"]["position"] == "absolute":
         badge = metrics["standalone"]
@@ -602,14 +605,116 @@ def test_narrow_toolbar_long_document(page, output_path):
 
 
 @pytest.mark.parametrize(
-    ("kind", "page_num", "width", "search_query", "expected_match", "next_match_text", "page_marker"),
+    (
+        "kind",
+        "page_num",
+        "width",
+        "search_query",
+        "expected_match",
+        "expected_match_label",
+        "next_match_text",
+        "next_match_label",
+        "expected_page_label",
+        "page_marker",
+    ),
     [
-        ("short", 2, 320, "Lagoon", "2/3", "3/3", "SITE 02"),
-        ("survey300", 250, 320, "e", "2740/3300", "2741/3300", "SITE 250"),
-        ("survey300", 250, 710, "e", "2740/3300", "2741/3300", "SITE 250"),
-        ("dense300", 250, 710, "e", "17431/21000", "17432/21000", "PLOT 250"),
-        ("dense300", 250, 740, "e", "17431/21000", "17432/21000", "PLOT 250"),
-        ("dense300", 250, 780, "e", "17431/21000", "17432/21000", "PLOT 250"),
+        ("short", 2, 320, "Lagoon", "2/3", "Match 2 of 3", "3/3", "Match 3 of 3", "Page 2 of 3", "SITE 02"),
+        (
+            "survey300",
+            250,
+            320,
+            "e",
+            "2740/3300",
+            "Match 2740 of 3300",
+            "2741/3300",
+            "Match 2741 of 3300",
+            "Page 250 of 300",
+            "SITE 250",
+        ),
+        (
+            "survey300",
+            250,
+            710,
+            "e",
+            "2740/3300",
+            "Match 2740 of 3300",
+            "2741/3300",
+            "Match 2741 of 3300",
+            "Page 250 of 300",
+            "SITE 250",
+        ),
+        (
+            "dense300",
+            250,
+            320,
+            "e",
+            "17431",
+            "Match 17431 of 21000",
+            "17432",
+            "Match 17432 of 21000",
+            "Page 250 of 300",
+            "PLOT 250",
+        ),
+        (
+            "dense1000",
+            1000,
+            320,
+            "e",
+            "69931",
+            "Match 69931 of 70000",
+            "69932",
+            "Match 69932 of 70000",
+            "Page 1000 of 1000",
+            "PLOT 1000",
+        ),
+        (
+            "dense1000",
+            1000,
+            260,
+            "e",
+            "69931",
+            "Match 69931 of 70000",
+            "69932",
+            "Match 69932 of 70000",
+            "Page 1000 of 1000",
+            "PLOT 1000",
+        ),
+        (
+            "dense300",
+            250,
+            710,
+            "e",
+            "17431/21000",
+            "Match 17431 of 21000",
+            "17432/21000",
+            "Match 17432 of 21000",
+            "Page 250 of 300",
+            "PLOT 250",
+        ),
+        (
+            "dense300",
+            250,
+            740,
+            "e",
+            "17431/21000",
+            "Match 17431 of 21000",
+            "17432/21000",
+            "Match 17432 of 21000",
+            "Page 250 of 300",
+            "PLOT 250",
+        ),
+        (
+            "dense300",
+            250,
+            780,
+            "e",
+            "17431/21000",
+            "Match 17431 of 21000",
+            "17432/21000",
+            "Match 17432 of 21000",
+            "Page 250 of 300",
+            "PLOT 250",
+        ),
     ],
 )
 def test_standalone_toolbar_search_and_counts(
@@ -621,7 +726,10 @@ def test_standalone_toolbar_search_and_counts(
     width,
     search_query,
     expected_match,
+    expected_match_label,
     next_match_text,
+    next_match_label,
+    expected_page_label,
     page_marker,
 ):
     """Standalone exports keep the badge clear of Next match across widths and match-count lengths."""
@@ -629,8 +737,10 @@ def test_standalone_toolbar_search_and_counts(
         pdf_bytes = survey()
     elif kind == "survey300":
         pdf_bytes = survey(300)
-    else:
+    elif kind == "dense300":
         pdf_bytes = _dense_survey(300, lines=10)
+    else:
+        pdf_bytes = _dense_survey(1000, lines=10)
     (tmp_path / "doc.pdf").write_bytes(pdf_bytes)
     exported = tmp_path / f"standalone-{kind}-{width}.html"
     initial_query = "" if kind == "short" else search_query
@@ -668,8 +778,13 @@ viewer.save({exported.name!r}, resources='inline')
         collapsed_standalone = None
         query = reader.get_by_role("searchbox")
 
+    page_output = reader.locator(".pdf-page-controls output")
     match_output = reader.locator(".pdf-find output")
     expect(match_output).to_have_text(expected_match, timeout=15000)
+    expect(match_output).to_have_attribute("aria-label", expected_match_label)
+    expect(match_output).to_have_attribute("title", expected_match_label)
+    expect(page_output).to_have_attribute("aria-label", expected_page_label)
+    expect(page_output).to_have_attribute("title", expected_page_label)
     expect(reader.get_by_text("Browser only")).to_be_visible()
     expanded_standalone = _assert_single_row_toolbar(reader)
     if collapsed_standalone is not None:
@@ -678,11 +793,32 @@ viewer.save({exported.name!r}, resources='inline')
     if kind == "short":
         reader.screenshot(path=f"{output_path}/narrow-standalone-expanded.png")
 
+    prev_match = reader.get_by_role("button", name="Previous match")
     next_match = reader.get_by_role("button", name="Next match")
+    expect(prev_match).to_be_visible()
+    expect(next_match).to_be_visible()
     expect(next_match).to_be_enabled()
+    if width < 320:
+        expect(reader.locator("nav")).to_have_class(re.compile(r"\bpdf-clip-counts\b"))
+        expect(page_output).to_have_css("text-overflow", "ellipsis")
+        expect(match_output).to_have_css("text-overflow", "ellipsis")
+    reader_box = reader.bounding_box()
+    for button in (prev_match, next_match):
+        box = button.bounding_box()
+        assert box["width"] >= 18
+        assert box["x"] >= reader_box["x"] - 1
+        assert box["x"] + box["width"] <= reader_box["x"] + reader_box["width"] + 1
     next_match.click()
     expect(match_output).to_have_text(next_match_text, timeout=10000)
+    expect(match_output).to_have_attribute("aria-label", next_match_label)
+    expect(match_output).to_have_attribute("title", next_match_label)
     _assert_single_row_toolbar(reader)
+    assert _usable_input_width(query) >= 64
+    for button in (prev_match, next_match):
+        box = button.bounding_box()
+        assert box["width"] >= 18
+        assert box["x"] >= reader_box["x"] - 1
+        assert box["x"] + box["width"] <= reader_box["x"] + reader_box["width"] + 1
 
 
 def test_narrow_view_menu_and_resize_focus(page):

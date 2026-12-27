@@ -467,20 +467,39 @@ export function render({ model, el, view }) {
   else syncTheme()
   el.querySelector('small').hidden = !standalone
   let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true, finding = false
-  let zoomInMenu = false, viewMenuOpen = false, thumbsInMenu = false, compactLabel = false
-  let pageInfo = null, statusText = 'Loading PDF…'
+  let zoomInMenu = false, viewMenuOpen = false, thumbsInMenu = false, compactLabel = false, shortCounts = false
+  let pageInfo = null, matchInfo = null, statusText = 'Loading PDF…'
 
-  function renderLabel(compact) {
+  function renderLabel(compact, short = shortCounts) {
     compactLabel = compact
+    shortCounts = short
     if (pageInfo) {
       const full = `Page ${pageInfo.number} of ${pageInfo.count}`
-      label.textContent = compact ? `${pageInfo.number}/${pageInfo.count}` : full
+      label.textContent = short ? String(pageInfo.number) : compact ? `${pageInfo.number}/${pageInfo.count}` : full
       label.ariaLabel = full
       label.title = full
     } else {
       label.textContent = statusText
       label.removeAttribute('aria-label')
-      label.removeAttribute('title')
+      label.title = statusText
+    }
+  }
+
+  function renderMatches(short = shortCounts) {
+    if (!matchInfo) {
+      matches.textContent = ''
+      matches.removeAttribute('aria-label')
+      matches.removeAttribute('title')
+    } else if (matchInfo.pending) {
+      matches.textContent = '…'
+      matches.ariaLabel = 'Searching'
+      matches.title = 'Searching'
+    } else {
+      const { index, total } = matchInfo
+      const full = total ? `Match ${index} of ${total}` : 'No matches'
+      matches.textContent = short ? (total ? String(index) : '0') : `${index}/${total}`
+      matches.ariaLabel = full
+      matches.title = full
     }
   }
 
@@ -528,11 +547,12 @@ export function render({ model, el, view }) {
     }
   }
 
-  function applyToolbarTier({ corner, compact, menu, narrow, moveThumbs }, openMenu) {
+  function applyToolbarTier({ corner, compact, menu, narrow, moveThumbs, shortCounts: short, clipCounts }, openMenu) {
     reader.classList.toggle('pdf-standalone-corner', corner)
     nav.classList.toggle('pdf-compact', compact)
     nav.classList.toggle('pdf-zoom-menu', menu)
     nav.classList.toggle('pdf-narrow', narrow)
+    nav.classList.toggle('pdf-clip-counts', clipCounts)
     zoomInMenu = menu
     if (moveThumbs !== thumbsInMenu) {
       thumbsInMenu = moveThumbs
@@ -544,7 +564,8 @@ export function render({ model, el, view }) {
     zoomControls.ariaLabel = menuLabel
     viewToggle.hidden = !menu
     zoomControls.hidden = menu && !openMenu
-    renderLabel(compact)
+    renderLabel(compact, short)
+    renderMatches(short)
   }
 
   function syncToolbar() {
@@ -557,12 +578,14 @@ export function render({ model, el, view }) {
     const wasMenuOpen = viewMenuOpen
     const overflow = () => nav.scrollWidth > nav.clientWidth + 1 || (finding && find.scrollWidth > find.clientWidth + 1)
     const tiers = [
-      { corner: false, compact: false, menu: false, narrow: false, moveThumbs: false },
-      ...(standalone ? [{ corner: true, compact: false, menu: false, narrow: false, moveThumbs: false }] : []),
-      { corner: standalone, compact: true, menu: false, narrow: false, moveThumbs: false },
-      { corner: standalone, compact: true, menu: true, narrow: false, moveThumbs: false },
-      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: false },
-      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true },
+      { corner: false, compact: false, menu: false, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false },
+      ...(standalone ? [{ corner: true, compact: false, menu: false, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false }] : []),
+      { corner: standalone, compact: true, menu: false, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: false, moveThumbs: false, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: false, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true, shortCounts: false, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true, shortCounts: true, clipCounts: false },
+      { corner: standalone, compact: true, menu: true, narrow: true, moveThumbs: true, shortCounts: true, clipCounts: true },
     ]
     for (const tier of tiers) {
       applyToolbarTier(tier, false)
@@ -638,8 +661,8 @@ export function render({ model, el, view }) {
     overlay = updateOCR = null
     resetThumbnails()
     pages.replaceChildren()
-    matches.textContent = ''
-    matches.removeAttribute('aria-label')
+    matchInfo = null
+    renderMatches()
     setViewMenuOpen(false)
     for (const button of reader.querySelectorAll('nav button')) button.disabled = true
     if (!model.search_query) setFindOpen(false)
@@ -843,8 +866,8 @@ export function render({ model, el, view }) {
     up.disabled = down.disabled = !query.value
     if (!query.value) {
       doc.bus.dispatch('findbarclose', {})
-      matches.textContent = ''
-      matches.removeAttribute('aria-label')
+      matchInfo = null
+      renderMatches()
       syncToolbar()
       return
     }
@@ -865,13 +888,8 @@ export function render({ model, el, view }) {
     doc.find.setDocument(doc.pdf)
     function update({ matchesCount: { current: index, total }, state }) {
       if (doc !== current || !model.search_query) return
-      if (state === FindState.PENDING) {
-        matches.textContent = '…'
-        matches.ariaLabel = 'Searching'
-      } else {
-        matches.textContent = `${index}/${total}`
-        matches.ariaLabel = total ? `Match ${index} of ${total}` : 'No matches'
-      }
+      matchInfo = state === FindState.PENDING ? { pending: true } : { index, total }
+      renderMatches()
       syncToolbar()
     }
     bus.on('updatefindmatchescount', update)

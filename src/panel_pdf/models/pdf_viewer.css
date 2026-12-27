@@ -156,6 +156,22 @@
 .pdf-reader nav.pdf-narrow .pdf-find button { width: 20px; }
 .pdf-reader nav.pdf-narrow .pdf-find output { font-size: 11px; padding: 0 1px; }
 .pdf-reader nav.pdf-narrow .pdf-find input { min-width: 72px; font-size: 13px; }
+.pdf-reader nav.pdf-clip-counts .pdf-page-controls { flex: 0 1 auto; min-width: 40px; }
+.pdf-reader nav.pdf-clip-counts .pdf-page-controls output {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pdf-reader nav.pdf-clip-counts.pdf-finding .pdf-page-controls output { max-width: 44px; }
+.pdf-reader nav.pdf-clip-counts.pdf-finding .pdf-find { flex: 1 0 144px; min-width: 0; }
+.pdf-reader nav.pdf-clip-counts .pdf-find output {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 56px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pdf-reader nav.pdf-zoom-menu .pdf-zoom-controls {
   position: absolute;
   top: calc(100% + 6px);
