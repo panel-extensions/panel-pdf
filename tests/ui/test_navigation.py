@@ -355,10 +355,19 @@ def _assert_single_row_toolbar(reader):
                 bottom: r.bottom,
             }
         }
+        const find = nav.querySelector('.pdf-find')
+        const findBox = find.getBoundingClientRect()
+        const findChildrenRight = [...find.children]
+            .filter(el => !el.hidden && getComputedStyle(el).display !== 'none')
+            .map(el => el.getBoundingClientRect().right)
         return {
             height: box.height,
             scrollWidth: nav.scrollWidth,
             clientWidth: nav.clientWidth,
+            findScrollWidth: find.scrollWidth,
+            findClientWidth: find.clientWidth,
+            findRight: findBox.right,
+            findChildrenMaxRight: findChildrenRight.length ? Math.max(...findChildrenRight) : findBox.right,
             maxCenterDelta: Math.max(...centers) - Math.min(...centers),
             minTop: Math.min(...rects.map(r => r.top)),
             maxBottom: Math.max(...rects.map(r => r.bottom)),
@@ -378,6 +387,8 @@ def _assert_single_row_toolbar(reader):
     }""")
     assert metrics["height"] <= 50
     assert metrics["scrollWidth"] <= metrics["clientWidth"] + 1
+    assert metrics["findScrollWidth"] <= metrics["findClientWidth"] + 1
+    assert metrics["findChildrenMaxRight"] <= metrics["findRight"] + 1
     assert metrics["maxCenterDelta"] <= 4
     assert metrics["minTop"] >= metrics["navTop"] - 1
     assert metrics["maxBottom"] <= metrics["navBottom"] + 1
@@ -548,8 +559,21 @@ def test_toolbar_stays_single_row_across_widths(page, width):
     assert _usable_input_width(query) >= 64
 
 
-def test_narrow_toolbar_long_document_and_standalone(page, tmp_path, output_path):
-    """Long page/match labels and the standalone badge stay non-overlapping with a usable search field."""
+def _dense_survey(count=300, lines=10):
+    data = BytesIO()
+    canvas = Canvas(data, pagesize=(480, 520), invariant=True, pageCompression=0)
+    for number in range(1, count + 1):
+        canvas.setFont("Helvetica", 12)
+        canvas.drawString(40, 470, f"PLOT {number:03}")
+        for i in range(lines):
+            canvas.drawString(40, 430 - i * 24, "Here we see the estuary.")
+        canvas.showPage()
+    canvas.save()
+    return data.getvalue()
+
+
+def test_narrow_toolbar_long_document(page, output_path):
+    """Long page/match labels stay non-overlapping with a usable search field at 320 px."""
     # 300-page live viewer at page 250 with 320 px width.
     serve_component(
         page, PDFViewer(object=survey(300), page=250, search_query="Lagoon", width=320, height=420)
@@ -576,18 +600,55 @@ def test_narrow_toolbar_long_document_and_standalone(page, tmp_path, output_path
     collapsed_height = _assert_single_row_toolbar(reader)
     assert collapsed_height == pytest.approx(expanded_height, abs=1)
 
-    # Three-page standalone inline export at 320 px, collapsed and searching on page 2.
-    (tmp_path / "survey.pdf").write_bytes(survey())
-    exported = tmp_path / "narrow.html"
+
+@pytest.mark.parametrize(
+    ("kind", "page_num", "width", "search_query", "expected_match", "next_match_text", "page_marker"),
+    [
+        ("short", 2, 320, "Lagoon", "2/3", "3/3", "SITE 02"),
+        ("survey300", 250, 320, "e", "2740/3300", "2741/3300", "SITE 250"),
+        ("survey300", 250, 710, "e", "2740/3300", "2741/3300", "SITE 250"),
+        ("dense300", 250, 710, "e", "17431/21000", "17432/21000", "PLOT 250"),
+        ("dense300", 250, 740, "e", "17431/21000", "17432/21000", "PLOT 250"),
+        ("dense300", 250, 780, "e", "17431/21000", "17432/21000", "PLOT 250"),
+    ],
+)
+def test_standalone_toolbar_search_and_counts(
+    page,
+    tmp_path,
+    output_path,
+    kind,
+    page_num,
+    width,
+    search_query,
+    expected_match,
+    next_match_text,
+    page_marker,
+):
+    """Standalone exports keep the badge clear of Next match across widths and match-count lengths."""
+    if kind == "short":
+        pdf_bytes = survey()
+    elif kind == "survey300":
+        pdf_bytes = survey(300)
+    else:
+        pdf_bytes = _dense_survey(300, lines=10)
+    (tmp_path / "doc.pdf").write_bytes(pdf_bytes)
+    exported = tmp_path / f"standalone-{kind}-{width}.html"
+    initial_query = "" if kind == "short" else search_query
     subprocess.run(
         [
             sys.executable,
             "-c",
-            """
+            f"""
 from pathlib import Path
 from panel_pdf import PDFViewer
-viewer = PDFViewer(object=Path('survey.pdf'), page=2, width=320, height=420)
-viewer.save('narrow.html', resources='inline')
+viewer = PDFViewer(
+    object=Path('doc.pdf'),
+    page={page_num},
+    search_query={initial_query!r},
+    width={width},
+    height=420,
+)
+viewer.save({exported.name!r}, resources='inline')
 """,
         ],
         cwd=tmp_path,
@@ -595,19 +656,33 @@ viewer.save('narrow.html', resources='inline')
     )
     page.goto(exported.as_uri())
     reader = page.locator(".pdf-reader")
-    expect(reader.locator(".textLayer")).to_contain_text("SITE 02")
+    expect(reader.locator(".textLayer")).to_contain_text(page_marker, timeout=15000)
     expect(reader.get_by_text("Browser only")).to_be_visible()
-    collapsed_standalone = _assert_single_row_toolbar(reader)
 
-    reader.get_by_role("button", name="Find in PDF").click()
-    query = reader.get_by_role("searchbox")
-    query.fill("Lagoon")
-    expect(reader.locator(".pdf-find output")).to_have_text("2/3")
+    if not initial_query:
+        collapsed_standalone = _assert_single_row_toolbar(reader)
+        reader.get_by_role("button", name="Find in PDF").click()
+        query = reader.get_by_role("searchbox")
+        query.fill(search_query)
+    else:
+        collapsed_standalone = None
+        query = reader.get_by_role("searchbox")
+
+    match_output = reader.locator(".pdf-find output")
+    expect(match_output).to_have_text(expected_match, timeout=15000)
     expect(reader.get_by_text("Browser only")).to_be_visible()
     expanded_standalone = _assert_single_row_toolbar(reader)
-    assert expanded_standalone == pytest.approx(collapsed_standalone, abs=1)
+    if collapsed_standalone is not None:
+        assert expanded_standalone == pytest.approx(collapsed_standalone, abs=1)
     assert _usable_input_width(query) >= 64
-    reader.screenshot(path=f"{output_path}/narrow-standalone-expanded.png")
+    if kind == "short":
+        reader.screenshot(path=f"{output_path}/narrow-standalone-expanded.png")
+
+    next_match = reader.get_by_role("button", name="Next match")
+    expect(next_match).to_be_enabled()
+    next_match.click()
+    expect(match_output).to_have_text(next_match_text, timeout=10000)
+    _assert_single_row_toolbar(reader)
 
 
 def test_narrow_view_menu_and_resize_focus(page):

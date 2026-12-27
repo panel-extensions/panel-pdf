@@ -87,7 +87,7 @@
 }
 .pdf-reader nav.pdf-finding .pdf-find {
   flex: 1 1 0;
-  min-width: auto;
+  min-width: min-content;
   max-width: 17em;
   border-color: var(--line);
 }

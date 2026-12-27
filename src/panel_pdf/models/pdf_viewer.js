@@ -555,7 +555,7 @@ export function render({ model, el, view }) {
     const wasOnViewToggle = active === viewToggle
     const wasOnThumbs = active === toggle
     const wasMenuOpen = viewMenuOpen
-    const overflow = () => nav.scrollWidth > nav.clientWidth + 1
+    const overflow = () => nav.scrollWidth > nav.clientWidth + 1 || (finding && find.scrollWidth > find.clientWidth + 1)
     const tiers = [
       { corner: false, compact: false, menu: false, narrow: false, moveThumbs: false },
       ...(standalone ? [{ corner: true, compact: false, menu: false, narrow: false, moveThumbs: false }] : []),
