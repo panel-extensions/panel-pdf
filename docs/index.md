@@ -55,8 +55,11 @@ import panel as pn
 from panel_pdf import PDFViewer
 
 viewer = PDFViewer(object="/reports/report.pdf", frame=False, height=520)
-pn.ui.Card(viewer, title="Source", sizing_mode="stretch_width").servable()
+card = pn.ui.Card(viewer, title="Source", sizing_mode="stretch_width")
+pn.serve(card, static_dirs={"reports": "public"})
 ```
+
+As in the first example, Panel serves every file in `public`, so keep only public documents there.
 
 ![A viewer without its own frame inside a dark Material card](images/embedded-dark.png)
 

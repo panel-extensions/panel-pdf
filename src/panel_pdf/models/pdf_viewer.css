@@ -15,6 +15,12 @@
   --hit: 32px;
   --hit-height: 32px;
   --icon: 20px;
+  --pad-x: 6px;
+  --body: var(--mui-font-body2, 14px system-ui, sans-serif);
+  --caption: var(--mui-font-caption, 12px system-ui, sans-serif);
+  --small: var(--mui-font-caption, 13px system-ui, sans-serif);
+  --tiny: var(--mui-font-caption, 11px system-ui, sans-serif);
+  --small-body: var(--mui-font-body2, 13px system-ui, sans-serif);
   position: relative;
   display: grid;
   container-type: inline-size;
@@ -27,7 +33,7 @@
   box-sizing: border-box;
   background: linear-gradient(var(--canvas-tint), var(--canvas-tint)), var(--canvas);
   color: var(--text);
-  font: var(--mui-font-body2, 14px system-ui, sans-serif);
+  font: var(--body);
   font-variant-numeric: tabular-nums;
 }
 .pdf-reader.pdf-frameless {
@@ -39,13 +45,23 @@
 .pdf-reader.pdf-frameless .pdf-body { background: var(--canvas-tint); }
 .pdf-reader.pdf-frameless nav { padding-inline: 0; }
 .pdf-reader [hidden] { display: none !important; }
+.pdf-font-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.pdf-font-probe span { position: absolute; }
+.pdf-font-probe .pdf-probe-caption { font: var(--caption); }
 .pdf-reader nav, .pdf-reader nav > div, .pdf-body { display: flex; }
 .pdf-reader nav {
   align-items: center;
   flex-wrap: nowrap;
   justify-content: space-between;
   gap: 4px;
-  padding: 6px;
+  padding: 6px var(--pad-x);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
@@ -93,14 +109,16 @@
 }
 .pdf-reader .pdf-view-caret { margin-left: -2px; }
 .pdf-view-icon { display: none; }
-.pdf-reader button:is(:hover:enabled, [aria-expanded="true"], [aria-current]) {
+.pdf-reader button[aria-expanded="true"],
+.pdf-reader button[aria-current] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.pdf-reader button:hover:enabled {
   background: var(--hover);
   color: var(--accent);
 }
-.pdf-reader button:is([aria-expanded="true"], [aria-current]) {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.pdf-reader button:is([aria-expanded="true"], [aria-current]) :is(.pdf-view-label, .pdf-zoom) { color: inherit; }
+.pdf-reader button[aria-expanded="true"] .pdf-view-label { color: inherit; }
 .pdf-reader button:disabled { opacity: 0.45; cursor: default; }
 .pdf-reader :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pdf-find {
@@ -135,7 +153,7 @@
 }
 .pdf-find input:focus-visible { outline: none; }
 .pdf-find output {
-  font: var(--mui-font-caption, 12px system-ui, sans-serif);
+  font: var(--caption);
   color: var(--muted);
   white-space: nowrap;
   flex: none;
@@ -150,27 +168,26 @@
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--popup);
-  font: var(--mui-font-caption, 11px system-ui, sans-serif);
-  font-size: 11px;
+  font: var(--tiny);
   line-height: 1.4;
   pointer-events: none;
   box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
 }
-.pdf-reader nav.pdf-compact { gap: 2px; padding: 6px 4px; --hit: 28px; }
-.pdf-reader nav.pdf-compact .pdf-zoom { width: 44px; font-size: 13px; }
-.pdf-reader nav.pdf-compact .pdf-view-toggle { width: auto; min-width: 44px; font-size: 13px; }
-.pdf-reader nav.pdf-compact .pdf-page-controls output { font-size: 13px; }
+.pdf-reader nav.pdf-compact { gap: 2px; --pad-x: 4px; --hit: 28px; }
+.pdf-reader nav.pdf-compact .pdf-zoom { width: 44px; }
+.pdf-reader nav.pdf-compact .pdf-view-toggle { width: auto; min-width: 44px; }
+.pdf-reader nav.pdf-compact :is(.pdf-zoom, .pdf-view-toggle, .pdf-page-controls output) { font: var(--small); }
 .pdf-reader nav.pdf-compact.pdf-finding .pdf-find { max-width: none; }
-.pdf-reader nav.pdf-narrow { gap: 2px; padding: 6px 3px; --hit: 21px; --icon: 18px; }
+.pdf-reader nav.pdf-narrow { gap: 2px; --pad-x: 3px; --hit: 21px; --icon: 18px; }
 .pdf-reader nav.pdf-narrow .pdf-page-controls { gap: 0; }
-.pdf-reader nav.pdf-narrow .pdf-page-controls output { font-size: 11px; }
+.pdf-reader nav.pdf-narrow .pdf-page-controls output { font: var(--tiny); }
 .pdf-reader nav.pdf-narrow .pdf-view-toggle { width: var(--hit); min-width: var(--hit); padding: 0; }
 .pdf-reader nav.pdf-narrow .pdf-view-label,
 .pdf-reader nav.pdf-narrow .pdf-view-caret { display: none; }
 .pdf-reader nav.pdf-narrow .pdf-view-icon { display: block; }
 .pdf-reader nav.pdf-narrow .pdf-find { gap: 0; }
-.pdf-reader nav.pdf-narrow .pdf-find output { font-size: 11px; padding: 0 1px; }
-.pdf-reader nav.pdf-narrow .pdf-find input { min-width: 72px; font-size: 13px; }
+.pdf-reader nav.pdf-narrow .pdf-find output { font: var(--tiny); padding: 0 1px; }
+.pdf-reader nav.pdf-narrow .pdf-find input { min-width: 72px; font: var(--small-body); }
 .pdf-reader nav.pdf-clip-counts .pdf-page-controls { flex: 0 1 auto; min-width: 40px; }
 .pdf-reader nav.pdf-clip-counts .pdf-page-controls output {
   flex: 0 1 auto;
@@ -197,14 +214,8 @@
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
-  --hit: 30px;
-  --hit-height: 30px;
-  --icon: 20px;
 }
-.pdf-reader nav.pdf-zoom-menu .pdf-zoom-controls .pdf-zoom {
-  width: 46px;
-  font-size: 13px;
-}
+.pdf-reader nav.pdf-zoom-menu .pdf-zoom-controls .pdf-zoom { width: 46px; }
 .pdf-reader aside {
   position: relative;
   flex: none;
@@ -213,7 +224,7 @@
   background: var(--surface);
   border-right: 1px solid var(--line);
 }
-.pdf-reader aside button { font: var(--mui-font-caption, 12px system-ui, sans-serif); color: var(--muted); }
+.pdf-reader aside button { font: var(--caption); color: var(--muted); }
 .pdf-reader aside button {
   display: grid;
   place-items: center;
