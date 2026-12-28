@@ -1131,6 +1131,47 @@ def test_toolbar_refits_when_host_font_changes(page):
         expect(reader.get_by_role("button", name="Next match")).to_be_visible()
 
 
+@pytest.mark.parametrize("width", [570, 585, 590, 595])
+def test_toolbar_refits_when_a_web_font_loads_late(page, width):
+    import base64
+    import pathlib
+
+    import reportlab
+
+    font = pathlib.Path(reportlab.__file__).parent / "fonts" / "VeraBd.ttf"
+    data = base64.b64encode(font.read_bytes()).decode()
+    typography = {
+        "fontFamily": "LettersOnly, Arial",
+        "body2": {"fontSize": "1.125rem"},
+        "caption": {"fontSize": "1rem"},
+    }
+    theme = {"light": {"typography": typography}, "dark": {"typography": typography}}
+    viewer = PDFViewer(object=survey(), width=width, height=420, search_query="Lagoon")
+    serve_component(page, pn.ui.Page(main=[viewer], theme_config=theme))
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    wait_until(lambda: _toolbar_fits(reader), page)
+    page.evaluate(
+        """data => {
+            const style = document.createElement('style')
+            style.id = 'late-font'
+            style.textContent = `@font-face { font-family: LettersOnly;
+                src: url(data:font/ttf;base64,${data});
+                unicode-range: U+0041-005A, U+0061-007A; }`
+            document.head.append(style)
+        }""",
+        data,
+    )
+    page.evaluate("document.fonts.load('16px LettersOnly', 'Page')")
+    wait_until(lambda: _toolbar_fits(reader), page)
+    _assert_single_row_toolbar(reader)
+    expect(reader.get_by_role("button", name="Next match")).to_be_visible()
+    page.evaluate("document.getElementById('late-font').remove()")
+    wait_until(lambda: _toolbar_fits(reader), page)
+    _assert_single_row_toolbar(reader)
+    expect(reader.get_by_role("button", name="Next match")).to_be_visible()
+
+
 def _toolbar_fits(reader):
     return reader.evaluate("""reader => {
         const nav = reader.querySelector('nav')
@@ -1177,7 +1218,11 @@ def _icon_metrics(reader):
         """(reader, labels) => {
             const toggle = reader.querySelector('.pdf-view-toggle')
             const buttons = labels.map(label => reader.querySelector(`nav button[aria-label="${label}"]`))
-            if (!toggle.querySelector('.pdf-view-label').textContent) buttons.push(toggle)
+            const toggleBox = toggle.getBoundingClientRect()
+            const viewLabel = toggle.querySelector('.pdf-view-label')
+            const labelShown = getComputedStyle(viewLabel).display !== 'none'
+                && viewLabel.getBoundingClientRect().width > 0
+            if (toggleBox.width > 0 && !toggle.hidden && !labelShown) buttons.push(toggle)
             return buttons.map(button => {
                 const box = button.getBoundingClientRect()
                 const icons = [...button.querySelectorAll('svg.pdf-icon')]
@@ -1186,7 +1231,7 @@ def _icon_metrics(reader):
                 return {
                     label: button.getAttribute('aria-label'),
                     visible: box.width > 0 && !button.closest('[hidden]'),
-                    text: button.textContent.trim(),
+                    text: button.innerText.trim(),
                     icons: icons.length,
                     button: [Math.round(box.width), Math.round(box.height)],
                     icon: icon && [Math.round(icon.width), Math.round(icon.height)],
@@ -1197,17 +1242,21 @@ def _icon_metrics(reader):
     )
 
 
-@pytest.mark.parametrize("width", [320, 480, 900])
+@pytest.mark.parametrize("width", [240, 320, 480, 900])
 def test_toolbar_icons_share_one_set_and_size(page, width):
     serve_component(page, PDFViewer(object=survey(), width=width, height=420, search_query="Lagoon"))
     reader = page.locator(".pdf-reader")
-    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    expect(reader.locator(".pdf-find output")).to_have_attribute("aria-label", "Match 1 of 3")
     toggle = reader.locator(".pdf-view-toggle")
     if toggle.is_visible():
         toggle.click()
         expect(reader.get_by_role("button", name="Zoom in")).to_be_visible()
     metrics = _icon_metrics(reader)
     assert all(m["visible"] for m in metrics), metrics
+    if width == 240:
+        assert any(m["label"] in ("Zoom and rotate", "Thumbnails, zoom and rotate") for m in metrics), [
+            (m["label"], m["button"]) for m in metrics
+        ]
     for m in metrics:
         assert m["text"] == "", m
         assert m["icons"] == 1, m

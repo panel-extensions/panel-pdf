@@ -53,8 +53,11 @@
   pointer-events: none;
   white-space: nowrap;
 }
-.pdf-font-probe span { position: absolute; }
+.pdf-font-probe span { position: absolute; font: var(--body); }
+.pdf-font-probe span::before { content: attr(data-text); }
 .pdf-font-probe .pdf-probe-caption { font: var(--caption); }
+.pdf-font-probe .pdf-probe-small { font: var(--small); }
+.pdf-font-probe .pdf-probe-tiny { font: var(--tiny); }
 .pdf-reader nav, .pdf-reader nav > div, .pdf-body { display: flex; }
 .pdf-reader nav {
   align-items: center;

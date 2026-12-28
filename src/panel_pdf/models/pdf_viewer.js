@@ -447,7 +447,7 @@ export function render({ model, el, view }) {
         <aside aria-label="Page thumbnails" hidden></aside>
         <div class="pdf-pages"></div>
       </div>
-      <div class="pdf-font-probe" aria-hidden="true"><span>0/00</span><span class="pdf-probe-caption">0/00</span></div>
+      <div class="pdf-font-probe" aria-hidden="true"><span class="pdf-probe-body"></span><span class="pdf-probe-caption"></span><span class="pdf-probe-small"></span><span class="pdf-probe-tiny"></span></div>
     </section>`
   const reader = el.querySelector('section')
   const nav = el.querySelector('nav')
@@ -491,6 +491,14 @@ export function render({ model, el, view }) {
   let zoomInMenu = false, viewMenuOpen = false, thumbsInMenu = false, compactLabel = false, shortCounts = false
   let pageInfo = null, matchInfo = null, statusText = 'Loading PDF…'
 
+  // Unconstrained copies of the label texts in every font the toolbar tiers use, so any width change of the real text refits the toolbar.
+  const probes = [...el.querySelectorAll('.pdf-font-probe span')]
+  let probeLabel = '', probeMatches = ''
+  function syncProbes() {
+    const text = `${probeLabel} ${probeMatches}`
+    for (const probe of probes) if (probe.dataset.text !== text) probe.dataset.text = text
+  }
+
   function renderLabel(compact, short = shortCounts) {
     compactLabel = compact
     shortCounts = short
@@ -499,14 +507,19 @@ export function render({ model, el, view }) {
       label.textContent = short ? String(pageInfo.number) : compact ? `${pageInfo.number}/${pageInfo.count}` : full
       label.ariaLabel = full
       label.title = full
+      probeLabel = `${full} ${pageInfo.number}/${pageInfo.count} ${pageInfo.number}`
     } else {
       label.textContent = statusText
       label.removeAttribute('aria-label')
       label.title = statusText
+      probeLabel = statusText
     }
+    syncProbes()
   }
 
   function renderMatches(short = shortCounts) {
+    probeMatches = matchInfo && !matchInfo.pending ? `${matchInfo.index}/${matchInfo.total} ${matchInfo.index}` : '…'
+    syncProbes()
     if (!matchInfo) {
       matches.textContent = ''
       matches.removeAttribute('aria-label')
@@ -961,7 +974,7 @@ export function render({ model, el, view }) {
   const navSize = new ResizeObserver(syncToolbar)
   navSize.observe(reader)
   // The toolbar tier depends on the inherited fonts, which change with the host theme or once a web font loads.
-  for (const probe of el.querySelectorAll('.pdf-font-probe span')) navSize.observe(probe)
+  for (const probe of probes) navSize.observe(probe)
   const railSize = new ResizeObserver(layoutThumbnails)
   railSize.observe(rail)
   rail.onscroll = layoutThumbnails
