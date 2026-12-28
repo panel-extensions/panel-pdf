@@ -284,7 +284,7 @@ def test_theme_toggle(page, in_page):
     nav = page.locator(".pdf-reader nav")
     expect(nav).to_have_css("background-color", "rgb(255, 255, 255)")
     page.get_by_role("button", name="Toggle theme").click()
-    expect(nav).to_have_css("background-color", "rgb(32, 42, 57)")
+    expect(nav).to_have_css("background-color", "rgb(18, 18, 18)")
     expect(page.locator(".pdf-page")).to_have_css("background-color", "rgb(255, 255, 255)")
 
 
@@ -456,7 +456,8 @@ def test_compact_find_toolbar_interactions(page, output_path):
     page.mouse.move(0, 0)
     reader.screenshot(path=f"{output_path}/compact-find-light.png")
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
-    expect(reader.locator("nav")).to_have_css("background-color", "rgb(32, 42, 57)")
+    # The panel.ui host's dark Material paper, not the standalone palette.
+    expect(reader.locator("nav")).to_have_css("background-color", "rgb(18, 18, 18)")
     reader.screenshot(path=f"{output_path}/compact-find-dark.png")
     page.evaluate("delete document.documentElement.dataset.theme")
     expect(prev_match).to_be_enabled()
