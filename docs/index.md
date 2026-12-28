@@ -28,6 +28,8 @@ Use a stable URL per document version. Python never fetches a URL. The browser s
 
 Open **Thumbnails** to browse the pages. The viewer draws only the thumbnails in view and stops drawing when hidden. The controls follow the Panel or notebook theme, falling back to the browser's color preference. Paper stays white.
 
+Inside a `panel.ui` app the toolbar takes its colors, font and corner radius from the app's Material theme and follows its light and dark toggle. On its own, the viewer uses its built-in palette.
+
 ![Page 25 of the survey in dark mode with thumbnails and the search match Lagoon](images/dark-search.png)
 
 While the viewer has focus:
@@ -43,6 +45,23 @@ While the viewer has focus:
 | R | Rotate clockwise |
 
 Select text to copy it. **Find in PDF** searches the PDF's own text. For an image-only scan you can supply recognized words for selection and copying.
+
+## Embed in a card or panel
+
+The viewer draws its own border, rounded corners and toolbar background. When it sits inside a card or panel that already frames it, pass `frame=False` so the toolbar sits directly on the host surface:
+
+```python
+import panel as pn
+from panel_pdf import PDFViewer
+
+viewer = PDFViewer(object="/reports/report.pdf", frame=False, height=520)
+card = pn.ui.Card(viewer, title="Source", sizing_mode="stretch_width")
+pn.serve(card, static_dirs={"reports": "public"})
+```
+
+As in the first example, Panel serves every file in `public`, so keep only public documents there.
+
+![A viewer without its own frame inside a dark Material card](images/embedded-dark.png)
 
 ## Highlight a region and read selections
 
@@ -135,6 +154,7 @@ viewer.on_event("ocr_request", on_request)
 - **page**: an integer starting at 1. Replacing the document keeps the page number, clamped to the last page. Use `viewer.param.update(object=data, page=1)` to start at the beginning.
 - **zoom**: a factor from 0.25 to 4, relative to the fitted width. The default is 1. The viewer limits the rendered page to 8192 CSS pixels per side.
 - **rotation**: `0` (default), `90`, `180` or `270` degrees clockwise from the page's original orientation.
+- **frame**: `True` (default) draws the viewer's own border, rounded corners and toolbar background. Set it to `False` inside a card or panel that already frames the viewer.
 - **search_query**: text to find throughout the PDF. Set it to `""` to clear search matches.
 - **highlights**: a list of `Highlight` regions. Assign a new list to update the overlay.
 - **active_highlight**: the ID of a region to emphasize and center, or `None` to clear the emphasis. Activating a region clears the search. Use `viewer.scroll_to_highlight(id)` to return to a region even if it is already active.

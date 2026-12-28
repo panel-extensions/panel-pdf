@@ -294,6 +294,13 @@ class PDFViewer(JSComponent):
         Generation of the current document. Increments when object changes.""",
     )
 
+    frame: bool = param.Boolean(
+        default=True,
+        doc="""
+        Draw the viewer's own border, rounded corners and toolbar background.
+        Set to False when embedding it in a card or panel that already frames it.""",
+    )
+
     highlights: list[Highlight] = _Highlights(
         default=[],
         item_type=Highlight,

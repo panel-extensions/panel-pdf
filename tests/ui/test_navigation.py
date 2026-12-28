@@ -284,7 +284,7 @@ def test_theme_toggle(page, in_page):
     nav = page.locator(".pdf-reader nav")
     expect(nav).to_have_css("background-color", "rgb(255, 255, 255)")
     page.get_by_role("button", name="Toggle theme").click()
-    expect(nav).to_have_css("background-color", "rgb(32, 42, 57)")
+    expect(nav).to_have_css("background-color", "rgb(18, 18, 18)")
     expect(page.locator(".pdf-page")).to_have_css("background-color", "rgb(255, 255, 255)")
 
 
@@ -456,7 +456,8 @@ def test_compact_find_toolbar_interactions(page, output_path):
     page.mouse.move(0, 0)
     reader.screenshot(path=f"{output_path}/compact-find-light.png")
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
-    expect(reader.locator("nav")).to_have_css("background-color", "rgb(32, 42, 57)")
+    # The panel.ui host's dark Material paper, not the standalone palette.
+    expect(reader.locator("nav")).to_have_css("background-color", "rgb(18, 18, 18)")
     reader.screenshot(path=f"{output_path}/compact-find-dark.png")
     page.evaluate("delete document.documentElement.dataset.theme")
     expect(prev_match).to_be_enabled()
@@ -1044,3 +1045,274 @@ viewer""")
     finally:
         server.terminate()
         server.wait(timeout=15)
+
+
+ICON_BUTTONS = [
+    "Thumbnails",
+    "Previous page",
+    "Next page",
+    "Zoom out",
+    "Zoom in",
+    "Rotate clockwise",
+    "Find in PDF",
+    "Previous match",
+    "Next match",
+]
+
+TYPE_SCALES = {
+    "light": {
+        "typography": {
+            "fontFamily": "Arial",
+            "body2": {"fontSize": "0.875rem"},
+            "caption": {"fontSize": "0.75rem"},
+        }
+    },
+    "dark": {
+        "typography": {
+            "fontFamily": "monospace",
+            "body2": {"fontSize": "1.125rem"},
+            "caption": {"fontSize": "1rem"},
+        }
+    },
+}
+
+
+def test_toolbar_follows_host_material_theme(page):
+    viewer = PDFViewer(object=survey(), width=480)
+    serve_component(page, pn.ui.Column(pn.ui.ThemeToggle(value=False), viewer))
+    reader = page.locator(".pdf-reader")
+    nav = reader.locator("nav")
+    expect(reader.locator(".textLayer")).to_contain_text("SITE 01")
+    expect(nav).to_have_css("background-color", "rgb(255, 255, 255)")
+    expect(nav).to_have_css("color", "rgba(0, 0, 0, 0.87)")
+    expect(nav).to_have_css("border-bottom-color", "rgba(0, 0, 0, 0.12)")
+    expect(nav).to_have_css("font-family", "Roboto, Helvetica, Arial, sans-serif")
+    expect(nav).to_have_css("font-size", "14px")
+    expect(reader.locator(".pdf-page-controls output")).to_have_css("color", "rgba(0, 0, 0, 0.6)")
+    thumbs = reader.get_by_role("button", name="Thumbnails")
+    thumbs.click()
+    page.mouse.move(1, 1)
+    expect(thumbs).to_have_css("color", "rgb(25, 118, 210)")
+    expect(thumbs).to_have_css("background-color", "color(srgb 0.0980392 0.462745 0.823529 / 0.12)")
+
+    page.get_by_role("button", name="Toggle theme").click()
+    page.mouse.move(1, 1)
+    expect(nav).to_have_css("background-color", "rgb(18, 18, 18)")
+    expect(nav).to_have_css("color", "rgb(255, 255, 255)")
+    expect(nav).to_have_css("border-bottom-color", "rgba(255, 255, 255, 0.12)")
+    expect(thumbs).to_have_css("color", "rgb(144, 202, 249)")
+    expect(thumbs).to_have_css("background-color", "color(srgb 0.564706 0.792157 0.976471 / 0.12)")
+    expect(reader.locator(".pdf-page").first).to_have_css("background-color", "rgb(255, 255, 255)")
+
+
+def test_standalone_selected_button_uses_own_accent(page):
+    page.emulate_media(color_scheme="light")
+    serve_component(page, PDFViewer(object=survey(), width=600))
+    thumbs = page.get_by_role("button", name="Thumbnails")
+    expect(thumbs).to_be_enabled()
+    thumbs.click()
+    page.mouse.move(1, 1)
+    expect(thumbs).to_have_css("color", "rgb(22, 76, 149)")
+    expect(thumbs).to_have_css("background-color", "color(srgb 0.0862745 0.298039 0.584314 / 0.12)")
+
+
+def test_toolbar_refits_when_host_font_changes(page):
+    viewer = PDFViewer(object=survey(), width=570, height=420, search_query="Lagoon")
+    app = pn.ui.Page(main=[viewer], theme_config=TYPE_SCALES)
+    serve_component(page, app)
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    _assert_single_row_toolbar(reader)
+    for font in ("monospace", "Arial", "monospace"):
+        page.get_by_role("button", name="Toggle theme").click()
+        expect(reader.locator("nav")).to_have_css("font-family", font)
+        wait_until(lambda: _toolbar_fits(reader), page)
+        _assert_single_row_toolbar(reader)
+        expect(reader.get_by_role("button", name="Next match")).to_be_visible()
+
+
+LATE_FONTS = {
+    "letters": ("LettersOnly, Arial", "U+0041-005A, U+0061-007A", "Page"),
+    "percent": ("Symbols, monospace", "U+0025", "%"),
+}
+
+
+@pytest.mark.parametrize(
+    "glyphs,width",
+    [("letters", 570), ("letters", 585), ("letters", 590), ("letters", 595), ("percent", 405)],
+)
+def test_toolbar_refits_when_a_web_font_loads_late(page, glyphs, width):
+    import base64
+    import pathlib
+
+    import reportlab
+
+    family, unicode_range, sample = LATE_FONTS[glyphs]
+    name = family.split(",")[0]
+    font = pathlib.Path(reportlab.__file__).parent / "fonts" / "VeraBd.ttf"
+    data = base64.b64encode(font.read_bytes()).decode()
+    typography = {
+        "fontFamily": family,
+        "body2": {"fontSize": "1.125rem"},
+        "caption": {"fontSize": "1rem"},
+    }
+    theme = {"light": {"typography": typography}, "dark": {"typography": typography}}
+    viewer = PDFViewer(object=survey(), width=width, height=420, search_query="Lagoon")
+    serve_component(page, pn.ui.Page(main=[viewer], theme_config=theme))
+    reader = page.locator(".pdf-reader")
+    nav = reader.locator("nav")
+    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    wait_until(lambda: _toolbar_fits(reader), page)
+    tier = nav.get_attribute("class")
+    page.evaluate(
+        """([data, name, range]) => {
+            const style = document.createElement('style')
+            style.id = 'late-font'
+            style.textContent = `@font-face { font-family: ${name};
+                src: url(data:font/ttf;base64,${data});
+                unicode-range: ${range}; }`
+            document.head.append(style)
+        }""",
+        [data, name, unicode_range],
+    )
+    page.evaluate("([name, sample]) => document.fonts.load(`16px ${name}`, sample)", [name, sample])
+    wait_until(lambda: _toolbar_fits(reader), page)
+    _assert_single_row_toolbar(reader)
+    expect(reader.get_by_role("button", name="Next match")).to_be_visible()
+    page.evaluate("document.getElementById('late-font').remove()")
+    wait_until(lambda: nav.get_attribute("class") == tier, page)
+    wait_until(lambda: _toolbar_fits(reader), page)
+    _assert_single_row_toolbar(reader)
+    expect(reader.get_by_role("button", name="Next match")).to_be_visible()
+
+
+def _toolbar_fits(reader):
+    return reader.evaluate("""reader => {
+        const nav = reader.querySelector('nav')
+        const right = reader.getBoundingClientRect().right
+        const next = reader.querySelector('[aria-label="Next match"]').getBoundingClientRect()
+        return nav.scrollWidth <= nav.clientWidth + 1 && next.width > 0 && next.right <= right + 1
+    }""")
+
+
+def _font_sizes(reader):
+    return reader.evaluate("""reader => {
+        const size = selector => {
+            const el = reader.querySelector(selector)
+            return el && el.getBoundingClientRect().width ? getComputedStyle(el).fontSize : null
+        }
+        return {
+            page: size('.pdf-page-controls output'),
+            input: size('.pdf-find input'),
+            matches: size('.pdf-find output'),
+            view: size('.pdf-view-label'),
+            zoom: size('.pdf-zoom'),
+        }
+    }""")
+
+
+@pytest.mark.parametrize("width", [320, 480])
+def test_compact_controls_follow_host_type_scale(page, width):
+    viewer = PDFViewer(object=survey(), width=width, height=420, search_query="Lagoon")
+    serve_component(page, pn.ui.Page(main=[viewer], theme_config=TYPE_SCALES["dark"]))
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    toggle = reader.locator(".pdf-view-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    expect(reader.get_by_role("button", name="Zoom in")).to_be_visible()
+    sizes = _font_sizes(reader)
+    assert sizes["input"] == "18px", sizes
+    assert {sizes[key] for key in ("page", "matches", "zoom")} == {"16px"}, sizes
+    assert sizes["view"] in (None, "16px"), sizes
+
+
+def _icon_metrics(reader):
+    return reader.evaluate(
+        """(reader, labels) => {
+            const toggle = reader.querySelector('.pdf-view-toggle')
+            const buttons = labels.map(label => reader.querySelector(`nav button[aria-label="${label}"]`))
+            const toggleBox = toggle.getBoundingClientRect()
+            const viewLabel = toggle.querySelector('.pdf-view-label')
+            const labelShown = getComputedStyle(viewLabel).display !== 'none'
+                && viewLabel.getBoundingClientRect().width > 0
+            if (toggleBox.width > 0 && !toggle.hidden && !labelShown) buttons.push(toggle)
+            return buttons.map(button => {
+                const box = button.getBoundingClientRect()
+                const icons = [...button.querySelectorAll('svg.pdf-icon')]
+                    .filter(svg => getComputedStyle(svg).display !== 'none')
+                const icon = icons[0]?.getBoundingClientRect()
+                return {
+                    label: button.getAttribute('aria-label'),
+                    visible: box.width > 0 && !button.closest('[hidden]'),
+                    text: button.innerText.trim(),
+                    icons: icons.length,
+                    button: [Math.round(box.width), Math.round(box.height)],
+                    icon: icon && [Math.round(icon.width), Math.round(icon.height)],
+                }
+            })
+        }""",
+        ICON_BUTTONS,
+    )
+
+
+@pytest.mark.parametrize("width", [240, 320, 480, 900])
+def test_toolbar_icons_share_one_set_and_size(page, width):
+    serve_component(page, PDFViewer(object=survey(), width=width, height=420, search_query="Lagoon"))
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".pdf-find output")).to_have_attribute("aria-label", "Match 1 of 3")
+    toggle = reader.locator(".pdf-view-toggle")
+    if toggle.is_visible():
+        toggle.click()
+        expect(reader.get_by_role("button", name="Zoom in")).to_be_visible()
+    metrics = _icon_metrics(reader)
+    assert all(m["visible"] for m in metrics), metrics
+    if width == 240:
+        assert any(m["label"] in ("Zoom and rotate", "Thumbnails, zoom and rotate") for m in metrics), [
+            (m["label"], m["button"]) for m in metrics
+        ]
+    for m in metrics:
+        assert m["text"] == "", m
+        assert m["icons"] == 1, m
+    assert len({tuple(m["button"]) for m in metrics}) == 1, metrics
+    assert len({tuple(m["icon"]) for m in metrics}) == 1, metrics
+    button, icon = metrics[0]["button"], metrics[0]["icon"]
+    assert icon[0] >= 18
+    assert button[0] >= 21 and button[1] >= 32
+
+
+@pytest.mark.parametrize("width", [320, 480, 900])
+def test_frame_false_drops_outer_border_and_surface(page, width):
+    viewer = PDFViewer(object=survey(), width=width, height=420, frame=False, search_query="Lagoon")
+    serve_component(page, pn.ui.Page(main=[viewer]))
+    reader = page.locator(".pdf-reader")
+    nav = reader.locator("nav")
+    expect(reader.locator(".pdf-find output")).to_have_text("1/3")
+    expect(reader).to_have_css("border-top-width", "0px")
+    expect(reader).to_have_css("border-radius", "0px")
+    expect(nav).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    expect(nav).to_have_css("padding-left", "0px")
+    expect(nav).to_have_css("padding-right", "0px")
+    expect(nav).to_have_css("border-bottom-width", "1px")
+
+    viewer.frame = True
+    expect(reader).to_have_css("border-top-width", "1px")
+    expect(reader).to_have_css("border-radius", "4px")
+    expect(nav).not_to_have_css("padding-left", "0px")
+
+    viewer.frame = False
+    expect(reader).to_have_css("border-top-width", "0px")
+    expect(nav).to_have_css("padding-left", "0px")
+    expect(nav).to_have_css("padding-right", "0px")
+    _assert_single_row_toolbar(reader)
+
+
+def test_standalone_keeps_own_palette_and_frame(page):
+    page.emulate_media(color_scheme="light")
+    serve_component(page, PDFViewer(object=survey(), width=480))
+    reader = page.locator(".pdf-reader")
+    expect(reader.locator(".textLayer")).to_contain_text("SITE 01")
+    expect(reader).to_have_css("border-top-width", "1px")
+    expect(reader).to_have_css("border-radius", "8px")
+    expect(reader).to_have_css("border-top-color", "rgb(203, 213, 225)")
+    expect(reader.locator("nav")).to_have_css("color", "rgb(35, 52, 75)")

@@ -396,31 +396,50 @@ function renderCanvas(page, viewport, signal) {
   return task.promise.then(() => canvas)
 }
 
+// Material Icons (Apache 2.0) paths, as panel.ui renders them.
+const ICONS = {
+  thumbnails: 'M2 4v16h20V4zm18 4.67h-2.5V6H20zm-2.5 2H20v2.67h-2.5zM4 6h11.5v12H4zm13.5 12v-2.67H20V18z',
+  previous: 'M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z',
+  next: 'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+  zoomOut: 'M19 13H5v-2h14z',
+  zoomIn: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z',
+  rotate: 'M15.55 5.55 11 1v3.07C7.06 4.56 4 7.92 4 12s3.05 7.44 7 7.93v-2.02c-2.84-.48-5-2.94-5-5.91s2.16-5.43 5-5.91V10zM19.93 11c-.17-1.39-.72-2.73-1.62-3.89l-1.42 1.42c.54.75.88 1.6 1.02 2.47zM13 17.9v2.02c1.39-.17 2.74-.71 3.9-1.61l-1.44-1.44c-.75.54-1.59.89-2.46 1.03m3.89-2.42 1.42 1.41c.9-1.16 1.45-2.5 1.62-3.89h-2.02c-.14.87-.48 1.72-1.02 2.48',
+  search: 'M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14',
+  up: 'M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z',
+  down: 'M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z',
+  menu: 'M3 17v2h6v-2zM3 5v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z',
+  caret: 'm7 10 5 5 5-5z',
+}
+// The thumbnail rail opens on the left, so mirror the sidebar icon.
+const MIRRORED = new Set(['thumbnails'])
+const icon = (name, className = '') =>
+  `<svg class="pdf-icon ${className}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${ICONS[name]}"${MIRRORED.has(name) ? ' transform="matrix(-1 0 0 1 24 0)"' : ''}/></svg>`
+
 export function render({ model, el, view }) {
   el.innerHTML = `
     <section class="pdf-reader" aria-label="PDF viewer" tabindex="0">
       <nav aria-label="PDF pages">
-        <button type="button" disabled aria-label="Thumbnails" aria-expanded="false">▤</button>
+        <button type="button" disabled aria-label="Thumbnails" aria-expanded="false">${icon('thumbnails')}</button>
         <div class="pdf-page-controls">
-          <button type="button" disabled aria-label="Previous page">‹</button>
+          <button type="button" disabled aria-label="Previous page">${icon('previous')}</button>
           <output>Loading PDF…</output>
-          <button type="button" disabled aria-label="Next page">›</button>
+          <button type="button" disabled aria-label="Next page">${icon('next')}</button>
         </div>
         <div class="pdf-view-controls">
-          <button type="button" disabled class="pdf-view-toggle" aria-label="Zoom and rotate" aria-expanded="false" hidden><span class="pdf-view-label"></span><span class="pdf-view-caret" aria-hidden="true">▾</span><svg class="pdf-view-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="8" cy="6" r="1.5"/><circle cx="13" cy="10" r="1.5"/><circle cx="7" cy="14" r="1.5"/></svg></button>
+          <button type="button" disabled class="pdf-view-toggle" aria-label="Zoom and rotate" aria-expanded="false" hidden><span class="pdf-view-label"></span>${icon('caret', 'pdf-view-caret')}${icon('menu', 'pdf-view-icon')}</button>
           <div class="pdf-zoom-controls" role="group" aria-label="Zoom and rotate">
-            <button type="button" disabled aria-label="Zoom out">−</button>
+            <button type="button" disabled aria-label="Zoom out">${icon('zoomOut')}</button>
             <button type="button" disabled aria-label="Fit width" class="pdf-zoom"></button>
-            <button type="button" disabled aria-label="Zoom in">+</button>
-            <button type="button" disabled aria-label="Rotate clockwise">↻</button>
+            <button type="button" disabled aria-label="Zoom in">${icon('zoomIn')}</button>
+            <button type="button" disabled aria-label="Rotate clockwise">${icon('rotate')}</button>
           </div>
         </div>
         <div class="pdf-find">
-          <button type="button" disabled class="pdf-find-toggle" aria-label="Find in PDF" aria-expanded="false"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.7 12.7 17 17"/></svg></button>
+          <button type="button" disabled class="pdf-find-toggle" aria-label="Find in PDF" aria-expanded="false">${icon('search')}</button>
           <input type="search" aria-label="Find in PDF" placeholder="Find in PDF" hidden>
           <output hidden></output>
-          <button type="button" disabled aria-label="Previous match" hidden>↑</button>
-          <button type="button" disabled aria-label="Next match" hidden>↓</button>
+          <button type="button" disabled aria-label="Previous match" hidden>${icon('up')}</button>
+          <button type="button" disabled aria-label="Next match" hidden>${icon('down')}</button>
         </div>
         <small class="pdf-standalone" hidden>Browser only</small>
       </nav>
@@ -428,6 +447,7 @@ export function render({ model, el, view }) {
         <aside aria-label="Page thumbnails" hidden></aside>
         <div class="pdf-pages"></div>
       </div>
+      <div class="pdf-font-probe" aria-hidden="true"></div>
     </section>`
   const reader = el.querySelector('section')
   const nav = el.querySelector('nav')
@@ -466,9 +486,31 @@ export function render({ model, el, view }) {
   if (dark) reader.style.colorScheme = 'dark'
   else syncTheme()
   el.querySelector('small').hidden = !standalone
+  reader.classList.toggle('pdf-frameless', !model.frame)
   let current, drawing, overlay, updateOCR, width, visible = false, needsOpen = true, finding = false
   let zoomInMenu = false, viewMenuOpen = false, thumbsInMenu = false, compactLabel = false, shortCounts = false
   let pageInfo = null, matchInfo = null, statusText = 'Loading PDF…'
+
+  // One unconstrained copy of every label text in every font the toolbar tiers use, so any width change of the real text refits the toolbar.
+  const probeBox = el.querySelector('.pdf-font-probe')
+  const probeFonts = ['body', 'caption', 'small', 'tiny']
+  const probeSize = new ResizeObserver(() => syncToolbar())
+  let probeLabel = [], probeMatches = [], probeZoom = ''
+  function syncProbes() {
+    const texts = [...probeLabel, ...probeMatches, probeZoom, ...(standalone ? ['Browser only'] : [])].filter(Boolean)
+    const needed = texts.length * probeFonts.length
+    while (probeBox.children.length < needed) {
+      const probe = document.createElement('span')
+      probe.className = `pdf-probe-${probeFonts[probeBox.children.length % probeFonts.length]}`
+      probeBox.append(probe)
+      probeSize.observe(probe)
+    }
+    const probes = [...probeBox.children]
+    probes.forEach((probe, i) => {
+      const text = texts[Math.floor(i / probeFonts.length)] ?? ''
+      if (probe.dataset.text !== text) probe.dataset.text = text
+    })
+  }
 
   function renderLabel(compact, short = shortCounts) {
     compactLabel = compact
@@ -478,14 +520,19 @@ export function render({ model, el, view }) {
       label.textContent = short ? String(pageInfo.number) : compact ? `${pageInfo.number}/${pageInfo.count}` : full
       label.ariaLabel = full
       label.title = full
+      probeLabel = [full, `${pageInfo.number}/${pageInfo.count}`, String(pageInfo.number)]
     } else {
       label.textContent = statusText
       label.removeAttribute('aria-label')
       label.title = statusText
+      probeLabel = [statusText]
     }
+    syncProbes()
   }
 
   function renderMatches(short = shortCounts) {
+    probeMatches = matchInfo && !matchInfo.pending ? [`${matchInfo.index}/${matchInfo.total}`, String(matchInfo.index), '0'] : ['…']
+    syncProbes()
     if (!matchInfo) {
       matches.textContent = ''
       matches.removeAttribute('aria-label')
@@ -800,6 +847,7 @@ export function render({ model, el, view }) {
     zoom.textContent = zoomText
     viewLabel.textContent = zoomText
     viewToggle.title = `Zoom and rotate (${zoomText})`
+    probeZoom = zoomText
     pageInfo = { number, count }
     renderLabel(compactLabel)
     syncToolbar()
@@ -1014,6 +1062,10 @@ export function render({ model, el, view }) {
     event.preventDefault()
     event.stopPropagation()
   }
+  model.on('frame', () => {
+    reader.classList.toggle('pdf-frameless', !model.frame)
+    syncToolbar()
+  })
   model.on('ocr_text_layers', () => updateOCR?.())
   model.on('highlights', () => overlay?.paint())
   model.on('active_highlight', () => {
@@ -1032,6 +1084,7 @@ export function render({ model, el, view }) {
   model.on('remove', () => {
     observer.disconnect()
     navSize.disconnect()
+    probeSize.disconnect()
     railSize.disconnect()
     visibility.disconnect()
     themeObserver.disconnect()
