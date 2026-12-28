@@ -447,7 +447,7 @@ export function render({ model, el, view }) {
         <aside aria-label="Page thumbnails" hidden></aside>
         <div class="pdf-pages"></div>
       </div>
-      <div class="pdf-font-probe" aria-hidden="true"><span class="pdf-probe-body"></span><span class="pdf-probe-caption"></span><span class="pdf-probe-small"></span><span class="pdf-probe-tiny"></span></div>
+      <div class="pdf-font-probe" aria-hidden="true"></div>
     </section>`
   const reader = el.querySelector('section')
   const nav = el.querySelector('nav')
@@ -491,12 +491,25 @@ export function render({ model, el, view }) {
   let zoomInMenu = false, viewMenuOpen = false, thumbsInMenu = false, compactLabel = false, shortCounts = false
   let pageInfo = null, matchInfo = null, statusText = 'Loading PDF…'
 
-  // Unconstrained copies of the label texts in every font the toolbar tiers use, so any width change of the real text refits the toolbar.
-  const probes = [...el.querySelectorAll('.pdf-font-probe span')]
-  let probeLabel = '', probeMatches = ''
+  // One unconstrained copy of every label text in every font the toolbar tiers use, so any width change of the real text refits the toolbar.
+  const probeBox = el.querySelector('.pdf-font-probe')
+  const probeFonts = ['body', 'caption', 'small', 'tiny']
+  const probeSize = new ResizeObserver(() => syncToolbar())
+  let probeLabel = [], probeMatches = [], probeZoom = ''
   function syncProbes() {
-    const text = `${probeLabel} ${probeMatches}`
-    for (const probe of probes) if (probe.dataset.text !== text) probe.dataset.text = text
+    const texts = [...probeLabel, ...probeMatches, probeZoom, ...(standalone ? ['Browser only'] : [])].filter(Boolean)
+    const needed = texts.length * probeFonts.length
+    while (probeBox.children.length < needed) {
+      const probe = document.createElement('span')
+      probe.className = `pdf-probe-${probeFonts[probeBox.children.length % probeFonts.length]}`
+      probeBox.append(probe)
+      probeSize.observe(probe)
+    }
+    const probes = [...probeBox.children]
+    probes.forEach((probe, i) => {
+      const text = texts[Math.floor(i / probeFonts.length)] ?? ''
+      if (probe.dataset.text !== text) probe.dataset.text = text
+    })
   }
 
   function renderLabel(compact, short = shortCounts) {
@@ -507,18 +520,18 @@ export function render({ model, el, view }) {
       label.textContent = short ? String(pageInfo.number) : compact ? `${pageInfo.number}/${pageInfo.count}` : full
       label.ariaLabel = full
       label.title = full
-      probeLabel = `${full} ${pageInfo.number}/${pageInfo.count} ${pageInfo.number}`
+      probeLabel = [full, `${pageInfo.number}/${pageInfo.count}`, String(pageInfo.number)]
     } else {
       label.textContent = statusText
       label.removeAttribute('aria-label')
       label.title = statusText
-      probeLabel = statusText
+      probeLabel = [statusText]
     }
     syncProbes()
   }
 
   function renderMatches(short = shortCounts) {
-    probeMatches = matchInfo && !matchInfo.pending ? `${matchInfo.index}/${matchInfo.total} ${matchInfo.index}` : '…'
+    probeMatches = matchInfo && !matchInfo.pending ? [`${matchInfo.index}/${matchInfo.total}`, String(matchInfo.index), '0'] : ['…']
     syncProbes()
     if (!matchInfo) {
       matches.textContent = ''
@@ -834,6 +847,7 @@ export function render({ model, el, view }) {
     zoom.textContent = zoomText
     viewLabel.textContent = zoomText
     viewToggle.title = `Zoom and rotate (${zoomText})`
+    probeZoom = zoomText
     pageInfo = { number, count }
     renderLabel(compactLabel)
     syncToolbar()
@@ -973,8 +987,6 @@ export function render({ model, el, view }) {
   observer.observe(pages)
   const navSize = new ResizeObserver(syncToolbar)
   navSize.observe(reader)
-  // The toolbar tier depends on the inherited fonts, which change with the host theme or once a web font loads.
-  for (const probe of probes) navSize.observe(probe)
   const railSize = new ResizeObserver(layoutThumbnails)
   railSize.observe(rail)
   rail.onscroll = layoutThumbnails
@@ -1072,6 +1084,7 @@ export function render({ model, el, view }) {
   model.on('remove', () => {
     observer.disconnect()
     navSize.disconnect()
+    probeSize.disconnect()
     railSize.disconnect()
     visibility.disconnect()
     themeObserver.disconnect()

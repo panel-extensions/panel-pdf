@@ -1131,17 +1131,28 @@ def test_toolbar_refits_when_host_font_changes(page):
         expect(reader.get_by_role("button", name="Next match")).to_be_visible()
 
 
-@pytest.mark.parametrize("width", [570, 585, 590, 595])
-def test_toolbar_refits_when_a_web_font_loads_late(page, width):
+LATE_FONTS = {
+    "letters": ("LettersOnly, Arial", "U+0041-005A, U+0061-007A", "Page"),
+    "percent": ("Symbols, monospace", "U+0025", "%"),
+}
+
+
+@pytest.mark.parametrize(
+    "glyphs,width",
+    [("letters", 570), ("letters", 585), ("letters", 590), ("letters", 595), ("percent", 405)],
+)
+def test_toolbar_refits_when_a_web_font_loads_late(page, glyphs, width):
     import base64
     import pathlib
 
     import reportlab
 
+    family, unicode_range, sample = LATE_FONTS[glyphs]
+    name = family.split(",")[0]
     font = pathlib.Path(reportlab.__file__).parent / "fonts" / "VeraBd.ttf"
     data = base64.b64encode(font.read_bytes()).decode()
     typography = {
-        "fontFamily": "LettersOnly, Arial",
+        "fontFamily": family,
         "body2": {"fontSize": "1.125rem"},
         "caption": {"fontSize": "1rem"},
     }
@@ -1149,24 +1160,27 @@ def test_toolbar_refits_when_a_web_font_loads_late(page, width):
     viewer = PDFViewer(object=survey(), width=width, height=420, search_query="Lagoon")
     serve_component(page, pn.ui.Page(main=[viewer], theme_config=theme))
     reader = page.locator(".pdf-reader")
+    nav = reader.locator("nav")
     expect(reader.locator(".pdf-find output")).to_have_text("1/3")
     wait_until(lambda: _toolbar_fits(reader), page)
+    tier = nav.get_attribute("class")
     page.evaluate(
-        """data => {
+        """([data, name, range]) => {
             const style = document.createElement('style')
             style.id = 'late-font'
-            style.textContent = `@font-face { font-family: LettersOnly;
+            style.textContent = `@font-face { font-family: ${name};
                 src: url(data:font/ttf;base64,${data});
-                unicode-range: U+0041-005A, U+0061-007A; }`
+                unicode-range: ${range}; }`
             document.head.append(style)
         }""",
-        data,
+        [data, name, unicode_range],
     )
-    page.evaluate("document.fonts.load('16px LettersOnly', 'Page')")
+    page.evaluate("([name, sample]) => document.fonts.load(`16px ${name}`, sample)", [name, sample])
     wait_until(lambda: _toolbar_fits(reader), page)
     _assert_single_row_toolbar(reader)
     expect(reader.get_by_role("button", name="Next match")).to_be_visible()
     page.evaluate("document.getElementById('late-font').remove()")
+    wait_until(lambda: nav.get_attribute("class") == tier, page)
     wait_until(lambda: _toolbar_fits(reader), page)
     _assert_single_row_toolbar(reader)
     expect(reader.get_by_role("button", name="Next match")).to_be_visible()
